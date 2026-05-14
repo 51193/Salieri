@@ -307,3 +307,41 @@ class TestSchedulerTransitions:
         scheduler._next_glance_deadline = 0.0  # already past
         await scheduler._handle_waiting(asyncio.Event())
         assert scheduler._state.value == 2  # THINKING
+
+    async def test_waiting_notifier_interrupts(
+        self,
+        mock_brain: MagicMock,
+        mock_store: AsyncMock,
+        mock_cursor: MagicMock,
+        mock_executor: AsyncMock,
+        mock_notifier: AsyncMock,
+        mock_mention_notifier: MagicMock,
+    ) -> None:
+        mock_notifier.wait = AsyncMock(return_value=False)  # fires immediately
+        scheduler = self._make_scheduler(
+            mock_brain, mock_store, mock_cursor, mock_executor,
+            mock_notifier, mock_mention_notifier,
+        )
+        scheduler._state = scheduler._state.__class__.WAITING  # type: ignore[attr-defined]
+        scheduler._next_glance_deadline = asyncio.get_event_loop().time() + 10.0
+        await scheduler._handle_waiting(asyncio.Event())
+        assert scheduler._state.value == 2  # THINKING (interrupted)
+
+    async def test_waiting_stop_does_not_transition(
+        self,
+        mock_brain: MagicMock,
+        mock_store: AsyncMock,
+        mock_cursor: MagicMock,
+        mock_executor: AsyncMock,
+        mock_notifier: AsyncMock,
+        mock_mention_notifier: MagicMock,
+    ) -> None:
+        mock_notifier.wait = AsyncMock(return_value=True)  # stop set
+        scheduler = self._make_scheduler(
+            mock_brain, mock_store, mock_cursor, mock_executor,
+            mock_notifier, mock_mention_notifier,
+        )
+        scheduler._state = scheduler._state.__class__.WAITING  # type: ignore[attr-defined]
+        scheduler._next_glance_deadline = asyncio.get_event_loop().time() + 10.0
+        await scheduler._handle_waiting(asyncio.Event())
+        assert scheduler._state.value == 3  # still WAITING

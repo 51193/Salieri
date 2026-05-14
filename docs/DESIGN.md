@@ -355,8 +355,10 @@ Salieri 的唤起由 **Notifier 抽象层** + **调度器状态机** 驱动：
 │  THINKING ──(next_glance=done)──→ IDLE               │
 │  THINKING ──(next_glance=fast/middle/long)──→ WAITING │
 │  WAITING ──(interval elapsed)──→ THINKING             │
+│  WAITING ──(notifier fires)─────→ THINKING            │
 │                                                      │
-│  在 THINKING/WAITING 期间，外部通知被丢弃              │
+│  在 THINKING 期间，外部通知被丢弃                      │
+│  在 WAITING 期间，外部通知可中断等待并进入 THINKING      │
 └──────────────────────────────────────────────────────┘
 ```
 
@@ -366,7 +368,7 @@ Salieri 的唤起由 **Notifier 抽象层** + **调度器状态机** 驱动：
 |------|------|-------------|
 | IDLE | 等待 CombinedNotifier 唤醒 | 接受 |
 | THINKING | fetch context → brain.think → execute actions → sync session | **丢弃** |
-| WAITING | asyncio.sleep(next_glance interval) | **丢弃** |
+| WAITING | asyncio.sleep(next_glance interval)，通知可中断 | **接受并中断等待** |
 
 ### 7.3 next_glance 档位
 
@@ -397,7 +399,7 @@ LLM 在每轮响应中必须返回一个 `next_glance` 动作：
 - `At.id == bot_user_id` → 触发 MentionNotifier
 - `At.type == "all"` → 触发 MentionNotifier
 
-仅在 Scheduler 处于 IDLE 状态时响应，THINKING/WAITING 期间直接丢弃。
+仅在 Scheduler 处于 IDLE 状态时响应，WAITING 期间可中断等待，THINKING 期间直接丢弃。
 
 ### 7.6 冷启动
 

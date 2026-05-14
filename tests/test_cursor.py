@@ -13,21 +13,15 @@ class TestCursor:
         assert c.load() is None
         assert c.get() is None
 
-    def test_set_initial_writes_cursor(self, tmp_path: Path) -> None:
+    def test_update_writes_cursor(self, tmp_path: Path) -> None:
         c = Cursor(path=str(tmp_path / ".cursor"))
-        c.set_initial(12345)
+        c.update(12345)
         assert c.get() == 12345
         assert Path(tmp_path / ".cursor").exists()
 
-    def test_set_initial_noop_when_cursor_exists(self, tmp_path: Path) -> None:
-        c = Cursor(path=str(tmp_path / ".cursor"))
-        c.set_initial(111)
-        c.set_initial(222)
-        assert c.get() == 111
-
     def test_update_overwrites_cursor(self, tmp_path: Path) -> None:
         c = Cursor(path=str(tmp_path / ".cursor"))
-        c.set_initial(100)
+        c.update(100)
         c.update(200)
         assert c.get() == 200
 

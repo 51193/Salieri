@@ -18,6 +18,8 @@ import logging
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
+from salieri.logging import local_deadline, structured_info
+
 logger: logging.Logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -61,6 +63,13 @@ class AlarmNotifier(INotifier):
 
     async def wait(self, stop: asyncio.Event) -> bool:
         interval: float = self._next_interval()
+        deadline = local_deadline(interval)
+        structured_info(
+            logger,
+            "alarm: next wake",
+            deadline=deadline,
+            interval_s=f"{interval:.0f}",
+        )
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
             return True
@@ -89,6 +98,7 @@ class MentionNotifier(INotifier):
 
     def notify(self) -> None:
         """Signal that a mention was received."""
+        structured_info(logger, "@mention detected (notifier triggered)")
         self._event.set()
 
     def reset(self) -> None:
@@ -132,7 +142,11 @@ class ColdStartNotifier(INotifier):
         if self._fired:
             return
         self._count += 1
+        structured_info(
+            logger, "cold-start", count=self._count, threshold=self._threshold
+        )
         if self._count >= self._threshold:
+            structured_info(logger, "cold-start: threshold reached")
             self._event.set()
 
     def reset(self) -> None:

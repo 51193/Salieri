@@ -159,14 +159,22 @@ async def run() -> None:
     cold_messages = 0
     for msg in reversed(recent):
         await store.save(msg)
-        # Only count messages that arrived *after* the last processed cursor
-        # position.  Re-processing old messages on restart should not count
-        # toward the cold-start threshold.
-        if cursor_ts is None or msg.timestamp > cursor_ts:
+        # Count messages toward cold-start only on *first* run.
+        # On restart, warmup messages are behind us — counting them would
+        # fire cold-start but leave get_messages_after() with an empty
+        # result set (cursor already past them).
+        if cursor_ts is None:
             cold_start_notifier.on_message()
             cold_messages += 1
-    if cursor_ts is None and recent:
-        cursor.set_initial(recent[0].timestamp)
+    if recent:
+        if cursor_ts is None:
+            # First run: keep cursor at None so get_recent() is used for
+            # the initial consultation (includes warmup messages).
+            pass
+        else:
+            # Restart: advance cursor past warmup to skip old DB messages
+            # that would otherwise pollute get_messages_after().
+            cursor.update(recent[0].timestamp)
     logger.info(
         "warmup: %d messages, cursor=%s, cold=%d",
         len(recent), cursor.get(), cold_messages,

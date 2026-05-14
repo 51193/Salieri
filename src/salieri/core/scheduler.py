@@ -2,12 +2,12 @@
 
 The Scheduler has three states:
 
-    IDLE      — waiting for an external notification (alarm or @mention)
+    IDLE      — waiting for an external notification (alarm, @mention, cold-start)
     THINKING  — consulting the LLM (fetch context → brain.think → execute)
     WAITING   — waiting for the LLM's ``next_glance`` interval to expire
 
-In THINKING and WAITING states, external notifications are discarded.
-Only in IDLE does the scheduler accept new triggers.
+In THINKING state, external notifications are discarded.
+In WAITING state, notifications interrupt the wait and jump to THINKING.
 
 State transitions
 ..................
@@ -16,6 +16,7 @@ State transitions
     THINKING ──(next_glance=speed)──→ WAITING
     THINKING ──(next_glance=done)───→ IDLE
     WAITING ──(interval elapsed)────→ THINKING
+    WAITING ──(notifier fires)──────→ THINKING
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from salieri.core.brain import Brain
 from salieri.core.cursor import Cursor
 from salieri.core.notifier import INotifier, MentionNotifier
 from salieri.core.ports import IMessageStore
-from salieri.logging import structured_info
+from salieri.logging import local_deadline, local_now, structured_info
 
 if TYPE_CHECKING:
     from salieri.core.message import DomainMessage
@@ -41,7 +42,6 @@ logger: logging.Logger = logging.getLogger(__name__)
 
 __all__ = ["Scheduler"]
 
-# See comment in original scheduler.py — MemoryBridge background-task delay.
 _SESSION_SYNC_DELAY: float = 1.0
 
 
@@ -51,7 +51,6 @@ class _State(Enum):
     WAITING = auto()
 
 
-# Speed tier → (min_s, max_s) mapping. Populated from config at construction.
 _GLANCE_DEFAULTS: dict[str, tuple[float, float]] = {
     "fast": (5.0, 10.0),
     "middle": (30.0, 60.0),
@@ -109,11 +108,11 @@ class Scheduler:
 
     async def _handle_idle(self, stop: asyncio.Event) -> None:
         self._mention_notifier.reset()
-        logger.debug("scheduler: IDLE — waiting for notification")
+        structured_info(logger, "state=IDLE", now=local_now())
         interrupted = await self._notifier.wait(stop)
         if interrupted:
             return
-        structured_info(logger, "scheduler: notified, entering THINKING")
+        structured_info(logger, "state=IDLE→THINKING triggered")
         self._state = _State.THINKING
 
     # ── State: THINKING ─────────────────────────────────────────────────
@@ -128,6 +127,13 @@ class Scheduler:
             logger.exception("failed to read context")
             self._state = _State.IDLE
             return
+
+        structured_info(
+            logger,
+            "state=THINKING consult",
+            context_size=len(messages),
+            cursor=self._cursor.get(),
+        )
 
         think_task = asyncio.create_task(self._brain.think(messages))
         stop_task = asyncio.create_task(stop.wait())
@@ -146,9 +152,15 @@ class Scheduler:
             return
 
         # Execute send/reply actions (next_glance is skipped by executor)
+        sent_count = 0
+        reply_count = 0
         if actions:
-            non_glance = [a for a in actions if a.type != "next_glance"]
-            if non_glance:
+            for a in actions:
+                if a.type == "send":
+                    sent_count += 1
+                elif a.type == "reply":
+                    reply_count += 1
+            if sent_count > 0 or reply_count > 0:
                 try:
                     await self._executor.execute(actions)
                 except Exception:
@@ -175,18 +187,28 @@ class Scheduler:
         # Determine next glance
         glance = self._extract_next_glance(actions)
         if glance == "done":
-            structured_info(logger, "scheduler: next_glance=done — going IDLE")
+            structured_info(
+                logger,
+                "state=THINKING→IDLE",
+                sent=sent_count,
+                replied=reply_count,
+                next_glance="done",
+            )
             self._state = _State.IDLE
         else:
             min_s, max_s = self._glance_tiers.get(
                 glance, _GLANCE_DEFAULTS["fast"]
             )
             interval = _random_interval(min_s, max_s)
+            deadline = local_deadline(interval)
             structured_info(
                 logger,
-                "scheduler: next_glance",
-                speed=glance,
-                wait_s=f"{interval:.1f}",
+                "state=THINKING→WAITING",
+                sent=sent_count,
+                replied=reply_count,
+                next_glance=glance,
+                interval_s=f"{interval:.1f}",
+                deadline=deadline,
             )
             self._next_glance_deadline = asyncio.get_event_loop().time() + interval
             self._state = _State.WAITING
@@ -197,13 +219,35 @@ class Scheduler:
         now = asyncio.get_event_loop().time()
         remaining = self._next_glance_deadline - now
         if remaining <= 0:
+            structured_info(logger, "state=WAITING→THINKING (elapsed)")
             self._state = _State.THINKING
             return
 
+        deadline = local_deadline(remaining)
+        structured_info(
+            logger,
+            "state=WAITING",
+            remaining_s=f"{remaining:.1f}",
+            deadline=deadline,
+        )
+
+        # Race: notifier interrupt vs timeout vs stop.
+        # A notification (alarm / @mention) while waiting short-circuits
+        # the next_glance interval → immediate THINKING.
+        notifier_wait = asyncio.create_task(self._notifier.wait(stop))
         try:
-            await asyncio.wait_for(stop.wait(), timeout=remaining)
+            await asyncio.wait_for(notifier_wait, timeout=remaining)
         except asyncio.TimeoutError:
+            structured_info(logger, "state=WAITING→THINKING (elapsed)")
             self._state = _State.THINKING
+            return
+
+        result = notifier_wait.result()
+        if result:
+            # stop was set
+            return
+        structured_info(logger, "state=WAITING→THINKING (interrupted)")
+        self._state = _State.THINKING
 
     # ── Helpers ─────────────────────────────────────────────────────────
 

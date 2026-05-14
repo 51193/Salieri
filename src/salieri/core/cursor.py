@@ -50,8 +50,3 @@ class Cursor:
         """Set cursor to a new timestamp position and persist to file."""
         self._current = timestamp
         self._path.write_text(str(timestamp))
-
-    def set_initial(self, timestamp: int) -> None:
-        """Set cursor on first run. Only writes if no existing cursor."""
-        if self._current is None:
-            self.update(timestamp)

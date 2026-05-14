@@ -10,7 +10,7 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from salieri.logging import structured_debug
+from salieri.logging import structured_debug, structured_info
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -59,6 +59,10 @@ class Observer:
             self._on_receive()
 
         if self._on_mention is not None and self._is_mentioned(msg):
+            source = _mention_source(msg, self._bot_user_id)
+            structured_info(
+                logger, "@mention", source=source, message_id=msg.message_id
+            )
             self._on_mention()
 
     def _is_mentioned(self, msg: DomainMessage) -> bool:
@@ -70,3 +74,14 @@ class Observer:
                 if self._bot_user_id and at_el.id == self._bot_user_id:
                     return True
         return False
+
+
+def _mention_source(msg: DomainMessage, bot_user_id: str) -> str:
+    for el in msg.elements:
+        if el.tag == "at":
+            at_el: At = el  # type: ignore[assignment]
+            if at_el.type == "all":
+                return "@all"
+            if bot_user_id and at_el.id == bot_user_id:
+                return f"user={at_el.id}"
+    return "unknown"

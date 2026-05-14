@@ -1,0 +1,22 @@
+# Build
+dist/
+*.pyz
+*.whl
+
+# Environment
+.env
+.venv/
+__pycache__/
+*.pyc
+
+# Data
+data/
+*.db
+
+# Runtime state
+.cursor
+
+# Tools
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/

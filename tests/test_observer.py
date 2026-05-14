@@ -93,3 +93,26 @@ class TestObserverMentionDetection:
         msg = make_msg(elements=[At(id="12345")])
         await observer.on_message(msg)
         # Should not crash
+
+
+class TestObserverOnReceive:
+    @pytest.fixture
+    def mock_store(self) -> AsyncMock:
+        store = AsyncMock()
+        store.save = AsyncMock()
+        store.prune = AsyncMock(return_value=0)
+        return store
+
+    async def test_on_receive_called_for_every_message(self, mock_store: AsyncMock) -> None:
+        from unittest.mock import MagicMock
+
+        on_receive = MagicMock()
+        observer = Observer(mock_store, 500, on_receive=on_receive)
+        await observer.on_message(make_msg("m-1"))
+        await observer.on_message(make_msg("m-2"))
+        assert on_receive.call_count == 2
+
+    async def test_on_receive_none_does_not_crash(self, mock_store: AsyncMock) -> None:
+        observer = Observer(mock_store, 500)
+        await observer.on_message(make_msg("m-1"))
+        # Should not crash

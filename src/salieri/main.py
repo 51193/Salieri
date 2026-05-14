@@ -32,7 +32,12 @@ from salieri.config import Settings
 from salieri.core.actions import ActionExecutor
 from salieri.core.brain import Brain
 from salieri.core.cursor import Cursor
-from salieri.core.notifier import AlarmNotifier, CombinedNotifier, MentionNotifier
+from salieri.core.notifier import (
+    AlarmNotifier,
+    ColdStartNotifier,
+    CombinedNotifier,
+    MentionNotifier,
+)
 from salieri.core.observer import Observer
 from salieri.core.prompt import PromptBuilder
 from salieri.core.scheduler import Scheduler
@@ -87,10 +92,14 @@ async def run() -> None:
 
     store: MessageStore = MessageStore(settings.db_path)
     mention_notifier: MentionNotifier = MentionNotifier()
+    cold_start_notifier: ColdStartNotifier = ColdStartNotifier(
+        settings.context_window_size
+    )
 
     observer: Observer = Observer(
         store,
         settings.max_stored_messages,
+        on_receive=cold_start_notifier.on_message,
         on_mention=mention_notifier.notify,
         bot_user_id=settings.satori_bot_user_id,
     )
@@ -118,7 +127,7 @@ async def run() -> None:
         float(settings.alarm_max_interval),
     )
     combined_notifier: CombinedNotifier = CombinedNotifier(
-        alarm_notifier, mention_notifier
+        alarm_notifier, mention_notifier, cold_start_notifier
     )
     glance_tiers = _build_glance_tiers(settings)
     scheduler: Scheduler = Scheduler(
@@ -144,20 +153,32 @@ async def run() -> None:
     await session_mgr.initialize()
 
     logger.info("warming up...")
+    cursor.load()
+    cursor_ts = cursor.get()
     recent = await satori.fetch_recent(_CHANNEL_ID, limit=settings.context_window_size)
+    cold_messages = 0
     for msg in reversed(recent):
         await store.save(msg)
-    cursor.load()
-    if cursor.get() is None and recent:
+        # Only count messages that arrived *after* the last processed cursor
+        # position.  Re-processing old messages on restart should not count
+        # toward the cold-start threshold.
+        if cursor_ts is None or msg.timestamp > cursor_ts:
+            cold_start_notifier.on_message()
+            cold_messages += 1
+    if cursor_ts is None and recent:
         cursor.set_initial(recent[0].timestamp)
-    logger.info("warmup: %d messages, cursor=%s", len(recent), cursor.get())
+    logger.info(
+        "warmup: %d messages, cursor=%s, cold=%d",
+        len(recent), cursor.get(), cold_messages,
+    )
 
     ws.start()
     brain.start_watchdog()
     logger.info(
-        "salieri ready — idle alarm %.0f–%.0fs (Ctrl+C to stop)",
+        "salieri ready — idle alarm %.0f–%.0fs, cold-start %d msgs (Ctrl+C to stop)",
         float(settings.alarm_min_interval),
         float(settings.alarm_max_interval),
+        settings.context_window_size,
     )
 
     stop: asyncio.Event = asyncio.Event()

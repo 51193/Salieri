@@ -1,7 +1,7 @@
 """Observer — receives DomainMessage events and persists them.
 
 This is a behavior class: created immutable, delegates persistence to IMessageStore.
-Optionally invokes a callback when the bot is @mentioned.
+Optionally invokes callbacks when messages are received and when the bot is @mentioned.
 """
 
 from __future__ import annotations
@@ -30,11 +30,13 @@ class Observer:
         store: IMessageStore,
         max_stored: int,
         *,
+        on_receive: Callable[[], None] | None = None,
         on_mention: Callable[[], None] | None = None,
         bot_user_id: str = "",
     ) -> None:
         self._store: IMessageStore = store
         self._max_stored: int = max_stored
+        self._on_receive: Callable[[], None] | None = on_receive
         self._on_mention: Callable[[], None] | None = on_mention
         self._bot_user_id: str = bot_user_id
 
@@ -52,6 +54,9 @@ class Observer:
         pruned: int = await self._store.prune(self._max_stored)
         if pruned > 0:
             structured_debug(logger, "pruned old messages", count=pruned)
+
+        if self._on_receive is not None:
+            self._on_receive()
 
         if self._on_mention is not None and self._is_mentioned(msg):
             self._on_mention()

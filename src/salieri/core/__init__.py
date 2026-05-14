@@ -7,6 +7,7 @@ from salieri.core.cursor import Cursor
 from salieri.core.message import DomainMessage
 from salieri.core.notifier import (
     AlarmNotifier,
+    ColdStartNotifier,
     CombinedNotifier,
     INotifier,
     MentionNotifier,
@@ -31,6 +32,7 @@ __all__ = [
     "AlarmNotifier",
     "BotAction",
     "Brain",
+    "ColdStartNotifier",
     "CombinedNotifier",
     "Cursor",
     "DomainMessage",

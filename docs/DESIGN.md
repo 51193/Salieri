@@ -4,14 +4,15 @@
 
 Salieri 是一个 QQ 群聊 Bot 的**自主唤起网关**。它作为 Satori 协议与 MemoryBridge 之间的中间层：
 
-- **不被动回复**：Bot 不由 @提及触发，而是通过闹钟 + 调度双层结构自主决定何时观察群聊、何时发言。
+- **不被动回复**：Bot 不由 @提及强制触发，而是通过闹钟 + @通知双层 Notifier 驱动调度器状态机，自主决定何时观察群聊、何时发言。
 - **不做推理**：Bot 的"大脑"完全由 MemoryBridge 提供（LLM 调用 + 记忆检索）。
 - **只做管道**：接收消息 → 解析 → 持久化 → 构建提示词 → 发送 MemoryBridge → 解析动作 → 发送消息。
 
 ```
 ┌──────────┐    ┌──────────────┐    ┌──────────────┐    ┌──────────┐
 │   QQ     │───→│ Satori 适配器 │───→│   Salieri    │───→│MemoryBridge│
-│          │←───│ (localhost:   │←───│  (闹钟+调度)   │←───│ (LLM+记忆) │
+│          │←───│ (localhost:   │←───│(Notifier+    │←───│ (LLM+记忆) │
+│          │    │   5600)       │    │ 状态机调度)   │    │(localhost: │
 │          │    │   5600)       │    │              │    │(localhost: │
 └──────────┘    └──────────────┘    └──────────────┘    │   8000)    │
                                                          └──────────┘
@@ -47,19 +48,20 @@ main.py                         # 入口，组装所有组件
   ├── adapters/                 # 适配层：外部协议 ↔ 核心接口
   │   ├── satori/               # Satori 协议适配
   │   │   ├── client.py         # HTTP 客户端，实现 IMessageSource / IMessageSink
-  │   │   ├── models.py         # Satori 资源对象
+  │   │   ├── domain.py         # DomainMessage 构造（HTTP 和 WS 共享）
   │   │   ├── elements.py       # 标准元素 dataclass
   │   │   ├── parser.py         # 元素字符串 → 元素对象
-  │   │   └── serializer.py     # 元素对象 → 元素字符串
+  │   │   ├── serializer.py     # 元素对象 → 元素字符串
+  │   │   └── ws_client.py      # WebSocket 事件接收
   │   └── bridge/               # MemoryBridge 适配
   │       ├── client.py         # HTTP 客户端，实现 IBrain
-  │       └── session.py        # Session 生命周期管理
+  │       └── session.py        # Session 生命周期管理，实现 ISessionManager
   │
   ├── core/                     # 领域核心：不依赖外部协议/框架
   │   ├── ports.py              # 所有接口定义 (ABC)
-  │   ├── observer.py           # 消息监听 → 存入 IMessageStore
-  │   ├── alarm.py              # 闹钟（随机间隔 tick 生成器）
-  │   ├── scheduler.py          # 调度层（决定何时说话）
+  │   ├── observer.py           # 消息监听 → 存入 IMessageStore + @检测
+  │   ├── notifier.py           # 通知器抽象（AlarmNotifier + MentionNotifier + CombinedNotifier）
+  │   ├── scheduler.py          # 调度层状态机（IDLE/THINKING/WAITING）
   │   ├── prompt.py             # 提示词构建（读人格文档 + 指令文档 + 上下文）
   │   ├── brain.py              # 调用 IBrain → 解析结构化输出 → 返回 BotAction 列表
   │   └── actions.py            # 动作执行器（BotAction → IMessageSink）
@@ -137,8 +139,9 @@ Element (ABC)
 一行一个 JSON，无嵌套，LLM 输出不封闭对象时可逐行独立解析：
 
 ```jsonl
-{"type":"send","content":"消息文本","mention_ids":["user_id1"]}
-{"type":"reply","content":"回复文本","target_id":"msg_abc","mention_ids":[]}
+{"type":"send","content":"消息文本"}
+{"type":"reply","content":"回复文本","target_id":"msg_abc"}
+{"type":"next_glance","content":"fast"}
 ```
 
 对应领域模型：
@@ -146,11 +149,12 @@ Element (ABC)
 ```python
 @dataclass
 class BotAction:
-    type: Literal["send", "reply", "silent"]
-    content: str           # 纯文本
+    type: Literal["send", "reply", "next_glance"]
+    content: str           # 消息文本 或 next_glance 档位
     target_id: str | None  # reply 时的消息 ID
-    mention_ids: list[str] # @提及的用户 ID 列表
 ```
+
+`next_glance` 的 `content` 为速度档位：`fast`（5-10s）/ `middle`（30-60s）/ `long`（60-120s）/ `done`（挂起，等外部唤醒）。`next_glance` 每轮必须包含，调度器据此决定下次检查时间。
 
 ### 4.4 MemoryBridge 交互格式
 
@@ -217,10 +221,22 @@ class IBrain(ABC):
     async def consult(
         self, system_prompt: str, user_context: str
     ) -> list[BotAction]: ...
+    async def get_session(self) -> dict[str, object]: ...
 
 class IPromptBuilder(ABC):
     """提示词构建"""
     def build(self, context: list[DomainMessage]) -> tuple[str, str]: ...
+
+class ISessionManager(ABC):
+    """Session 生命周期管理（bridge 适配层实现）"""
+    async def handle_consult_error(
+        self, error: Exception,
+        get_latest_snapshot: ..., save_snapshot: ...
+    ) -> None: ...
+
+class INotifier(ABC):
+    """通知器抽象 — 触发调度器唤醒"""
+    async def wait(self, stop: asyncio.Event) -> bool: ...
 ```
 
 ## 六、模块详细设计
@@ -258,18 +274,31 @@ Session 管理由 `bridge/session.py` 内部封装。Brain 还负责 session sna
 
 | BotAction.type | IMessageSink 行为 |
 |---------------|-------------------|
-| `silent` | 无操作 |
-| `send` | `send(channel_id, content_with_mentions, referrer=None)` |
-| `reply` | `send(channel_id, content_with_mentions, referrer={message_id: target_id})` |
+| `next_glance` | 无操作（调度层使用） |
+| `send` | `send(channel_id, content, referrer=None)` |
+| `reply` | `send(channel_id, content, referrer={message_id: target_id})` |
 
-### 6.4 `core/observer.py` — 消息监听
+### 6.4 `core/observer.py` — 消息监听 + @检测
 
 职责：接收 DomainMessage，存入 IMessageStore。
 
 - 由 WebSocket 适配器驱动（不是主动拉取）
 - 每次收到消息事件，转为 DomainMessage，调用 `IMessageStore.save()`
+- 收到消息后检查 elements 中是否有 `<at>` 元素匹配 bot 的 user_id 或 `type="all"`
+- 若匹配，调用注入的 `on_mention` 回调，触发 MentionNotifier
 
-### 6.5 `adapters/satori/client.py` — Satori HTTP 客户端
+### 6.5 `core/notifier.py` — 通知器抽象
+
+提供 `INotifier` 接口（`async wait(stop) -> bool`）和三个实现：
+
+| 实现 | 触发源 |
+|------|--------|
+| `AlarmNotifier` | 随机间隔定时器（idle 唤醒用，默认 30min-3hr） |
+| `MentionNotifier` | 被 @ 时通过 `notify()` 设置内部 `asyncio.Event` |
+| `ColdStartNotifier` | 启动后仅触发一次，积攒到 `context_window_size` 条消息时唤醒调度器 |
+| `CombinedNotifier` | 组合多个子通知器，任一触发即唤醒 |
+
+### 6.6 `adapters/satori/client.py` — Satori HTTP 客户端
 
 实现 `IMessageSource` + `IMessageSink`：
 
@@ -303,38 +332,76 @@ FastAPI 路由：`POST /satori/events`
 - 仅处理 `type: "message-created"` 事件
 - 提取事件字段 → 构造 DomainMessage → 提交给 Observer
 
-## 七、唤起引擎
+## 七、唤起引擎（状态机 + Notifier）
 
-### 7.1 闹钟 + 调度双层结构
+### 7.1 架构概览
 
-Salieri 的唤起分为两层：
+Salieri 的唤起由 **Notifier 抽象层** + **调度器状态机** 驱动：
 
 ```
-┌─ AlarmClock (闹钟层) ────────────────────┐
-│  随机间隔 [ALARM_MIN, ALARM_MAX] 秒触发   │
-│  纯粹的时间通知者，不关心调度逻辑           │
-│  未来可扩展：睡觉时间、活跃时段等           │
-│         ↓ tick (闹钟通知调度层)            │
-│  ┌─ Scheduler (调度层) ───────────────┐  │
-│  │  当前：每次 tick 都触发一次 LLM 请求  │  │
-│  │  未来：自行决定说话频率、响应 @、     │  │
-│  │  突发检测、LLM 设置下次检查时间等     │  │
-│  └────────────────────────────────────┘  │
-└─────────────────────────────────────────┘
+┌─ Notifier 层 ───────────────────────────────────────┐
+│  CombinedNotifier(AlarmNotifier, MentionNotifier, ColdStartNotifier)   │
+│  任一子通知器触发 → 唤醒调度器                                          │
+│                                                                        │
+│  AlarmNotifier:        随机间隔 (idle 时 30min-3hr)                    │
+│  MentionNotifier:      asyncio.Event，被 @ 时 set                      │
+│  ColdStartNotifier:    启动后累积 context_window_size 条消息后触发一次  │
+└──────────────────────┬───────────────────────────────┘
+                       │ notify
+                       ▼
+┌─ Scheduler 状态机 ───────────────────────────────────┐
+│                                                      │
+│  IDLE ──(notify)──→ THINKING                         │
+│  THINKING ──(next_glance=done)──→ IDLE               │
+│  THINKING ──(next_glance=fast/middle/long)──→ WAITING │
+│  WAITING ──(interval elapsed)──→ THINKING             │
+│                                                      │
+│  在 THINKING/WAITING 期间，外部通知被丢弃              │
+└──────────────────────────────────────────────────────┘
 ```
 
-- **闹钟层（AlarmClock）**：只管"到时间了通知一下"。对于调度层来说只是建议，调度层可以忽略。间隔在 `[ALARM_MIN_INTERVAL, ALARM_MAX_INTERVAL]` 之间随机。当 min == max 时为精确间隔。
-- **调度层（Scheduler）**：决定是否以及如何响应。目前简单地每次 tick 都走一遍完整流程（取消息 → 调 LLM → 执行动作 → 更新游标 → 同步 session）。未来将成为复杂的策略引擎。
+### 7.2 状态说明
 
-### 7.2 调度流程（当前）
+| 状态 | 行为 | 外部通知处理 |
+|------|------|-------------|
+| IDLE | 等待 CombinedNotifier 唤醒 | 接受 |
+| THINKING | fetch context → brain.think → execute actions → sync session | **丢弃** |
+| WAITING | asyncio.sleep(next_glance interval) | **丢弃** |
 
-1. 闹钟触发 tick
-2. 调度层从 `IMessageStore` 获取 cursor 之后的新消息
-3. 调用 `brain.think(messages)` 获取 `BotAction` 列表
-4. 通过 `ActionExecutor` 依次执行动作
-5. 更新 cursor 到最新消息 ID
-6. 等待 1 秒（MemoryBridge 将 session 更新推迟到 BackgroundTask，在 HTTP 响应之后才执行）
-7. 同步 session snapshot
+### 7.3 next_glance 档位
+
+LLM 在每轮响应中必须返回一个 `next_glance` 动作：
+
+| 档位 | 间隔 | 语义 |
+|------|------|------|
+| `fast` | 5-10s | 正在对话，快速回看 |
+| `middle` | 30-60s | 等待回复，中等节奏 |
+| `long` | 60-120s | 慢节奏话题 |
+| `done` | — | 结束关注，进入 IDLE，等下次外部唤醒 |
+
+各档位上下限通过 `.env` 配置。
+
+### 7.4 调度流程（单次 THINKING）
+
+1. 从 `IMessageStore` 获取 cursor 之后的新消息
+2. 调用 `brain.think(messages)` 获取 `BotAction` 列表
+3. `ActionExecutor` 执行 send/reply 动作（next_glance 跳过）
+4. 更新 cursor 到最新消息的时间戳
+5. 等待 1 秒（MemoryBridge BackgroundTask 延迟）
+6. 同步 session snapshot
+7. 从 actions 中提取 `next_glance`，决定下一个状态
+
+### 7.5 @提及检测
+
+在 `Observer.on_message()` 中检查消息的 elements：
+- `At.id == bot_user_id` → 触发 MentionNotifier
+- `At.type == "all"` → 触发 MentionNotifier
+
+仅在 Scheduler 处于 IDLE 状态时响应，THINKING/WAITING 期间直接丢弃。
+
+### 7.6 冷启动
+
+进程启动时没有上下文积累。ColdStartNotifier 在启动后统计消息数（预热阶段拉取的历史消息 + WebSocket 实时接收的），当数量达到 `context_window_size` 后触发一次调度器，之后永久休眠。这避免了启动后立即用空上下文去咨询 LLM。
 
 ## 八、预热流程
 
@@ -365,9 +432,17 @@ MEMORY_BRIDGE_TOKEN=
 AGENT_ID=salieri-bot
 AGENT_SESSION_ID=default
 
-# ── 闹钟 ──
-ALARM_MIN_INTERVAL=10
-ALARM_MAX_INTERVAL=10
+# ── 闹钟 (idle 唤醒，秒) ──
+ALARM_MIN_INTERVAL=1800
+ALARM_MAX_INTERVAL=10800
+
+# ── next_glance 各档位 (秒) ──
+NEXT_GLANCE_FAST_MIN=5
+NEXT_GLANCE_FAST_MAX=10
+NEXT_GLANCE_MIDDLE_MIN=30
+NEXT_GLANCE_MIDDLE_MAX=60
+NEXT_GLANCE_LONG_MIN=60
+NEXT_GLANCE_LONG_MAX=120
 
 # ── 上下文 ──
 CONTEXT_WINDOW_SIZE=50
@@ -388,7 +463,8 @@ MVP 仅实现最简链路，验证从接收消息到发送消息的完整通道�
 
 **包含**：
 - WebHook 接收消息事件 → 解析 → 持久化
-- 闹钟 + 调度双层结构 → 构建提示词 → MemoryBridge 调用 → 解析动作 → 发送消息
+- 闹钟 + @通知 Notifier 抽象 → 调度器状态机（IDLE/THINKING/WAITING）
+- next_glance 档位控制回看节奏
 - Satori 元素解析/序列化（仅核心元素：text, at, quote, img）
 - Session 管理（创建/重建）
 
@@ -425,9 +501,9 @@ Salieri/
 │       │   ├── ports.py            # 所有抽象接口 (ABC)
 │       │   ├── message.py          # DomainMessage dataclass
 │       │   ├── action.py           # BotAction dataclass
-│       │   ├── observer.py         # 消息监听 → IMessageStore
-│       │   ├── alarm.py            # 闹钟（随机间隔 tick 生成器）
-│       │   ├── scheduler.py        # 调度层（决定何时说话）
+│       │   ├── observer.py         # 消息监听 → IMessageStore + @检测
+│       │   ├── notifier.py         # INotifier + AlarmNotifier + MentionNotifier + CombinedNotifier
+│       │   ├── scheduler.py        # 调度层状态机（IDLE/THINKING/WAITING）
 │       │   ├── prompt.py           # 提示词构建
 │       │   ├── brain.py            # LLM 调用 + 输出解析
 │       │   └── actions.py          # 动作执行器
@@ -437,14 +513,15 @@ Salieri/
 │       │   ├── satori/
 │       │   │   ├── __init__.py
 │       │   │   ├── client.py       # IMessageSource + IMessageSink
-│       │   │   ├── models.py       # Satori 资源 dataclass
+│       │   │   ├── domain.py       # DomainMessage 构造（共享）
 │       │   │   ├── elements.py     # 标准元素 dataclass
 │       │   │   ├── parser.py       # 元素字符串 → 元素对象
-│       │   │   └── serializer.py   # 元素对象 → 元素字符串
+│       │   │   ├── serializer.py   # 元素对象 → 元素字符串
+│       │   │   └── ws_client.py    # WebSocket 事件接收
 │       │   └── bridge/
 │       │       ├── __init__.py
 │       │       ├── client.py       # IBrain 实现
-│       │       └── session.py      # Session 生命周期
+│       │       └── session.py      # Session 生命周期，实现 ISessionManager
 │       │
 │       ├── store/                  # 持久化适配
 │       │   ├── __init__.py
@@ -456,14 +533,18 @@ Salieri/
 │
 └── tests/
     ├── __init__.py
-    ├── test_alarm.py
-    ├── test_scheduler.py
-    ├── test_parser.py
-    ├── test_serializer.py
-    ├── test_prompt.py
-    ├── test_brain.py
     ├── test_actions.py
+    ├── test_alarm.py
+    ├── test_architecture.py
+    ├── test_brain.py
+    ├── test_cursor.py
     ├── test_message_store.py
+    ├── test_notifier.py
+    ├── test_observer.py
+    ├── test_parser.py
+    ├── test_prompt.py
+    ├── test_scheduler.py
+    ├── test_serializer.py
     └── test_session.py
 ```
 
@@ -494,14 +575,15 @@ Salieri/
 - **本阶段完成后：完整链路可手动触发跑通**
 
 ### Phase 4: 唤起引擎 + 预热（跑通自主唤起）
-- `core/alarm.py`（闹钟 tick 生成器）
-- `core/scheduler.py`（调度层——当前为简单 tick 响应）
+- `core/notifier.py`（INotifier, AlarmNotifier, MentionNotifier, CombinedNotifier）
+- `core/scheduler.py`（调度层状态机）
 - `main.py`（组装所有组件）
 - `adapters/satori/client.py`（IMessageSource：message.list）
-- 测试：闹钟 + 调度层集成测试
+- `adapters/satori/ws_client.py`（WebSocket 事件接收）
+- `adapters/satori/domain.py`（DomainMessage 构造，HTTP 与 WS 共享）
+- 测试：notifier + scheduler 状态机 + 集成测试
 
 ### Phase 5: 扩展（非 MVP）
-- 完整元素库（所有标准元素）
-- 调度层复杂策略（响应 @、突发检测、LLM 设置检查间隔）
+- 调度层复杂策略（响应 @、突发检测）
 - 多频道支持
 - 按钮/交互事件

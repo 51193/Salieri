@@ -5,6 +5,7 @@ the group chat". Two implementations:
 
 - ``AlarmNotifier``: wraps ``AlarmClock``, fires at configurable intervals
 - ``MentionNotifier``: fires when the bot is @mentioned
+- ``ColdStartNotifier``: fires once after enough messages accumulate post‑startup
 
 ``CombinedNotifier`` merges multiple notifiers into one — it wakes when
 *any* of its children fire.
@@ -19,7 +20,13 @@ from collections.abc import Sequence
 
 logger: logging.Logger = logging.getLogger(__name__)
 
-__all__ = ["AlarmNotifier", "CombinedNotifier", "INotifier", "MentionNotifier"]
+__all__ = [
+    "AlarmNotifier",
+    "ColdStartNotifier",
+    "CombinedNotifier",
+    "INotifier",
+    "MentionNotifier",
+]
 
 
 class INotifier(ABC):
@@ -98,6 +105,54 @@ class MentionNotifier(INotifier):
         if stop_task in done:
             mention_task.cancel()
             return True
+        return False
+
+
+class ColdStartNotifier(INotifier):
+    """Fires once after ``threshold`` messages have been seen.
+
+    Used on startup: the bot process has no prior context, so it waits
+    for enough messages to accumulate (from warmup + live WebSocket)
+    before consulting the LLM for the first time.  Once fired it goes
+    dormant — subsequent ``wait()`` calls block until ``stop``.
+
+    External code calls ``on_message()`` each time a message is received.
+    """
+
+    def __init__(self, threshold: int) -> None:
+        if threshold <= 0:
+            raise ValueError("threshold must be positive")
+        self._threshold: int = threshold
+        self._count: int = 0
+        self._event: asyncio.Event = asyncio.Event()
+        self._fired: bool = False
+
+    def on_message(self) -> None:
+        """Signal that a message has been received (warmup or live)."""
+        if self._fired:
+            return
+        self._count += 1
+        if self._count >= self._threshold:
+            self._event.set()
+
+    def reset(self) -> None:
+        """No-op — cold start is a one‑shot; reset is a scheduler convention."""
+        pass
+
+    async def wait(self, stop: asyncio.Event) -> bool:
+        if self._fired:
+            await stop.wait()
+            return True
+
+        cold_task = asyncio.create_task(self._event.wait())
+        stop_task = asyncio.create_task(stop.wait())
+        done, _ = await asyncio.wait(
+            [cold_task, stop_task], return_when=asyncio.FIRST_COMPLETED
+        )
+        if stop_task in done:
+            cold_task.cancel()
+            return True
+        self._fired = True
         return False
 
 

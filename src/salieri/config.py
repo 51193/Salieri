@@ -26,20 +26,14 @@ class Settings(BaseSettings):
     agent_id: str = "salieri-bot"
     agent_session_id: str = "default"
 
-    # ── Evocation (seconds) ──
-    evocation_long_min: int = 1800
-    evocation_long_max: int = 7200
-    evocation_window_min: int = 300
-    evocation_window_max: int = 900
-    evocation_short_min: int = 30
-    evocation_short_max: int = 180
+    # ── Alarm (seconds) ──
+    alarm_min_interval: int = 10
+    alarm_max_interval: int = 10
 
     # ── Context ──
     context_window_size: int = 50
-    context_window_min: int = 10
     max_stored_messages: int = 500
     sync_watchdog_interval: int = 300
-    sync_delay: int = 3
 
     # ── Prompts ──
     personality_file: str = "prompts/personality.md"

@@ -50,15 +50,16 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 
 _SELECT_RECENT_SQL: str = """
 SELECT message_id, channel_id, guild_id, user_id, user_name, content, plain_text, timestamp
-FROM messages
-ORDER BY timestamp ASC
-LIMIT ?;
+FROM (
+    SELECT * FROM messages ORDER BY timestamp DESC LIMIT ?
+)
+ORDER BY timestamp ASC;
 """
 
 _SELECT_AFTER_SQL: str = """
 SELECT message_id, channel_id, guild_id, user_id, user_name, content, plain_text, timestamp
 FROM messages
-WHERE message_id > ?
+WHERE timestamp > ?
 ORDER BY timestamp ASC
 LIMIT ?;
 """
@@ -125,15 +126,15 @@ class MessageStore(IMessageStore):
             return [self._row_to_message(row) for row in rows]
 
     async def get_messages_after(
-        self, cursor_id: str | None, limit: int
+        self, cursor_ts: int | None, limit: int
     ) -> list[DomainMessage]:
-        """Get messages newer than cursor_id, limited to `limit`."""
-        if cursor_id is None:
+        """Get messages newer than cursor_ts (Unix millisecond), limited to `limit`."""
+        if cursor_ts is None:
             return await self.get_recent(limit)
 
         async with aiosqlite.connect(self._db_path) as db:
             cursor: aiosqlite.Cursor = await db.execute(
-                _SELECT_AFTER_SQL, (cursor_id, limit)
+                _SELECT_AFTER_SQL, (cursor_ts, limit)
             )
             rows: list[Any] = list(await cursor.fetchall())
             return [self._row_to_message(row) for row in rows]

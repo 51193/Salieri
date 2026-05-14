@@ -120,13 +120,16 @@ class BridgeClient(IBrain):
             "stream": False,
         }
 
-        async with httpx.AsyncClient() as client:
-            response: httpx.Response = await client.post(
-                f"{self._base_url}/v1/chat/completions",
-                json=body,
-                headers=self._headers(),
-                timeout=120.0,
-            )
+        try:
+            async with httpx.AsyncClient() as client:
+                response: httpx.Response = await client.post(
+                    f"{self._base_url}/v1/chat/completions",
+                    json=body,
+                    headers=self._headers(),
+                    timeout=120.0,
+                )
+        except httpx.TimeoutException as e:
+            raise BridgeAPIError(f"bridge request timed out: {e}") from e
 
         if response.status_code == 404:
             raise SessionExpiredError(
@@ -160,19 +163,36 @@ class BridgeClient(IBrain):
 
     @staticmethod
     def _parse_jsonl(content: str) -> list[BotAction]:
-        """Parse newline-delimited JSON into BotAction list."""
+        """Parse newline-delimited JSON into BotAction list.
+
+        LLMs may emit literal newlines within a JSON object when the content
+        field is long (token-boundary splits).  Lines that do NOT start with
+        ``{`` are treated as continuations of the previous line and are
+        accumulated until a valid JSON object emerges.
+        """
         actions: list[BotAction] = []
+        buffer: str = ""
+
         for line in content.splitlines():
             stripped: str = line.strip()
             if not stripped:
                 continue
 
+            candidate: str = buffer + stripped
             try:
-                obj: dict[str, Any] = json.loads(stripped)
+                obj: dict[str, Any] = json.loads(candidate)
             except json.JSONDecodeError:
-                logger.warning("failed to parse JSON line: %s", stripped[:100])
+                if stripped.startswith("{"):
+                    if buffer:
+                        logger.warning(
+                            "failed to parse JSON line: %s", buffer[:100]
+                        )
+                    buffer = stripped
+                else:
+                    buffer = candidate
                 continue
 
+            buffer = ""
             if not isinstance(obj, dict):
                 continue
 
@@ -188,6 +208,23 @@ class BridgeClient(IBrain):
                     target_id=obj.get("target_id"),
                 )
             )
+
+        if buffer:
+            try:
+                obj = json.loads(buffer)
+            except json.JSONDecodeError:
+                logger.warning("failed to parse JSON line: %s", buffer[:100])
+            else:
+                if isinstance(obj, dict):
+                    action_type = str(obj.get("type", ""))
+                    if action_type in _VALID_ACTION_TYPES:
+                        actions.append(
+                            BotAction(
+                                type=action_type,  # type: ignore[arg-type]
+                                content=str(obj.get("content", "")),
+                                target_id=obj.get("target_id"),
+                            )
+                        )
 
         return actions
 

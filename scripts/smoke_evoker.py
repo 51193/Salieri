@@ -1,129 +1,193 @@
-"""E2E smoke test: SimpleEvoker echoes a recent message every few seconds.
+"""E2E smoke test: AlarmClock + Scheduler with fake Brain and fake Sink.
 
-Uses a FakeBrain (no MemoryBridge needed) — just echoes the most recent message.
-Runs for 3 cycles then exits.
+Walks through the real system link:
+  AlarmClock (real) → Scheduler (real) → Brain (real) →
+  ActionExecutor (real) → MessageStore (:memory:, real)
+
+Only the two edge adapters are replaced:
+  - FakeEchoBrain instead of BridgeClient
+  - FakeSink instead of SatoriClient
+
+Runs for a fixed number of ticks, then verifies messages were sent.
+No external services (Satori, MemoryBridge) needed.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 import signal
+import tempfile
+import time
+from unittest.mock import MagicMock
 
-from collections.abc import Awaitable, Callable
-
-from salieri.adapters.satori.client import SatoriClient
-from salieri.adapters.satori.serializer import serialize as serialize_elements
-from salieri.config import Settings
 from salieri.core.action import BotAction
-from salieri.core.evoker import SimpleEvoker
+from salieri.core.actions import ActionExecutor
+from salieri.core.alarm import AlarmClock
+from salieri.core.brain import Brain
+from salieri.core.cursor import Cursor
 from salieri.core.message import DomainMessage
-from salieri.core.prompt import PromptBuilder
-from salieri.core.ports import IChannelSelector
+from salieri.core.ports import IBrain, IMessageSink, IPromptBuilder
+from salieri.core.scheduler import Scheduler
 from salieri.logging import configure_logging, structured_info
 from salieri.store.message_store import MessageStore
 
 logger: logging.Logger = logging.getLogger("salieri.smoke")
 
-
-class EchoChannelSelector(IChannelSelector):
-    def select_targets(self) -> list[tuple[str, str]]:
-        return [("", "861839927")]
-
-
-ConsultFn = Callable[[list[DomainMessage], str], Awaitable[list[BotAction]]]
+_MAX_TICKS: int = 3
+_ALARM_INTERVAL: float = 0.3
+_CHANNEL_ID: str = "test-channel"
 
 
-def make_fake_brain(sink: SatoriClient) -> ConsultFn:
-    """Create a fake consult function that echoes the most recent message."""
+class FakeEchoBrain(IBrain):
+    """Echoes the most recent non-empty message from context."""
 
-    async def consult(context: list[DomainMessage], channel_id: str) -> list[BotAction]:
-        if not context:
-            structured_info(logger, "fake brain: no context, silent")
+    async def consult(
+        self, system_prompt: str, user_context: str
+    ) -> list[BotAction]:
+        lines = [line for line in user_context.strip().split("\n") if line.strip()]
+        if not lines:
+            structured_info(logger, "fake brain: empty context, silent")
             return [BotAction(type="silent")]
 
-        # Find the last message with non-empty text
-        for msg in reversed(context):
-            if msg.content_text.strip():
-                latest = msg
-                break
-        else:
-            structured_info(logger, "fake brain: all messages empty, silent")
-            return [BotAction(type="silent")]
+        last = lines[-1]
+        echo = f"[echo] {last[:80]}"
+        structured_info(logger, "fake brain: echoing", text=echo)
+        return [BotAction(type="send", content=echo)]
 
-        echo_text: str = f"[复读] {latest.content_text}"
 
-        # Actually send the message
-        sent = await sink.send(channel_id, echo_text)
-        msg_id: str = sent.message_id
+class FakePromptBuilder(IPromptBuilder):
+    """Minimal prompt builder for smoke testing."""
+
+    def build(self, context: list[DomainMessage]) -> tuple[str, str]:
+        parts: list[str] = []
+        for msg in context:
+            ts = time.strftime("%H:%M", time.localtime(msg.timestamp))
+            parts.append(f"[{ts}] {msg.user_display_name}: {msg.content_text}")
+        return ("system: you are a chat bot", "\n".join(parts))
+
+
+class FakeSink(IMessageSink):
+    """Records sent messages instead of actually sending."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str]] = []
+
+    async def send(
+        self, channel_id: str, content: str, referrer: dict[str, object] | None = None
+    ) -> DomainMessage:
+        self.sent.append((channel_id, content))
         structured_info(
             logger,
-            "fake brain: echoed",
-            from_user=latest.user_display_name,
-            text=echo_text[:60],
-            sent_id=msg_id,
+            "fake sink: sent",
+            channel_id=channel_id,
+            content=content[:60],
+            total=len(self.sent),
         )
-        return [BotAction(type="send", content=echo_text)]
-
-    return consult
+        return DomainMessage(
+            message_id=f"fake_{len(self.sent)}",
+            channel_id=channel_id,
+            guild_id=None,
+            user_id="bot",
+            user_display_name="Bot",
+            content_raw=content,
+            content_text=content,
+            timestamp=int(time.time()),
+        )
 
 
 async def main() -> None:
-    settings: Settings = Settings()
-    configure_logging(logging.DEBUG)
+    configure_logging(logging.INFO)
 
-    # ── Infrastructure ────────────────────────────────────────────────
-    store: MessageStore = MessageStore(settings.db_path)
+    # ── Real infrastructure ────────────────────────────────────────────
+    tmpdir = tempfile.mkdtemp(prefix="salieri_smoke_")
+    cursor = Cursor(path=f"{tmpdir}/.cursor")
+    store = MessageStore(f"{tmpdir}/salieri.db")
     await store.initialize()
 
-    satori_client: SatoriClient = SatoriClient(settings)
-    prompt_builder: PromptBuilder = PromptBuilder(
-        settings.personality_file, settings.instruction_file
-    )
-    channel_selector: EchoChannelSelector = EchoChannelSelector()
+    # ── Fake edge adapters ─────────────────────────────────────────────
+    fake_sink = FakeSink()
+    fake_brain = FakeEchoBrain()
+    prompt_builder = FakePromptBuilder()
+    session_mgr = MagicMock()
+    session_mgr.handle_consult_error = MagicMock()
 
-    # ── Warmup: fetch recent messages into store ──────────────────────
-    logger.info("warming up: fetching recent messages...")
-    recent = await satori_client.fetch_recent("861839927", limit=10)
-    for msg in reversed(recent):
-        await store.save(msg)
-    logger.info("warmup complete: %d messages stored", len(recent))
-
-    # ── Fake brain (no MemoryBridge) ──────────────────────────────────
-    consult_fn = make_fake_brain(satori_client)
-
-    # ── Evoker: fire every 5 seconds, max 3 times ────────────────────
-    evoker: SimpleEvoker = SimpleEvoker(
-        store=store,
+    # ── Real core pipeline ─────────────────────────────────────────────
+    executor = ActionExecutor(fake_sink, _CHANNEL_ID)
+    brain = Brain(
+        bridge=fake_brain,
         prompt_builder=prompt_builder,
-        channel_selector=channel_selector,
-        consult_fn=consult_fn,
-        interval=5.0,
-        context_size=settings.context_window_size,
-        max_fires=3,
+        session_manager=session_mgr,
+        get_latest_snapshot=lambda: None,
+        save_snapshot=lambda _json, _sha: True,
+    )
+    scheduler = Scheduler(
+        brain=brain,
+        store=store,
+        cursor=cursor,
+        executor=executor,
+        context_window_size=10,
+    )
+    alarm = AlarmClock(_ALARM_INTERVAL, _ALARM_INTERVAL)
+
+    # ── Seed messages ──────────────────────────────────────────────────
+    seed = [
+        DomainMessage(
+            message_id=f"seed_{i}",
+            channel_id=_CHANNEL_ID,
+            guild_id=None,
+            user_id=f"user_{i}",
+            user_display_name=f"User{i}",
+            content_raw=f"test message {i}",
+            content_text=f"test message {i}",
+            timestamp=1000 + i,
+        )
+        for i in range(5)
+    ]
+    for msg in seed:
+        await store.save(msg)
+
+    logger.info("seed: %d messages saved", len(seed))
+
+    # ── Signal handling ────────────────────────────────────────────────
+    stop: asyncio.Event = asyncio.Event()
+    loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
+    loop.add_signal_handler(signal.SIGINT, lambda: stop.set())
+
+    # ── Run ────────────────────────────────────────────────────────────
+    tick_count: int = 0
+    logger.info(
+        "starting smoke test: %d ticks, %.1fs interval",
+        _MAX_TICKS,
+        _ALARM_INTERVAL,
     )
 
-    # ── Handle SIGINT ─────────────────────────────────────────────────
-    loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
-    stop_event: asyncio.Event = asyncio.Event()
+    while tick_count < _MAX_TICKS and not stop.is_set():
+        if await alarm.wait_tick(stop):
+            break
+        await scheduler.tick(stop)
+        tick_count += 1
+        logger.info("tick %d/%d completed", tick_count, _MAX_TICKS)
 
-    def _signal_handler() -> None:
-        logger.info("received SIGINT, stopping...")
-        stop_event.set()
+    # ── Verify ────────────────────────────────────────────────────────
+    logger.info("smoke test done — ticks: %d, messages sent: %d", tick_count, len(fake_sink.sent))
 
-    loop.add_signal_handler(signal.SIGINT, _signal_handler)
+    assert tick_count == _MAX_TICKS, f"expected {_MAX_TICKS} ticks, got {tick_count}"
+    assert len(fake_sink.sent) >= 1, (
+        f"expected at least 1 sent message, got {len(fake_sink.sent)}"
+    )
 
-    # ── Run ───────────────────────────────────────────────────────────
-    logger.info("starting SimpleEvoker (3 cycles, 5s interval)")
-    evoker.start()
+    for i, (ch, content) in enumerate(fake_sink.sent):
+        assert ch == _CHANNEL_ID, f"sink[{i}]: wrong channel {ch}"
+        assert "[echo]" in content, f"sink[{i}]: missing [echo] in {content}"
+        logger.info("  sent[%d]: %s", i, content[:60])
 
-    # Wait until max_fires reached or SIGINT
-    while evoker.fire_count < 3 and not stop_event.is_set():
-        await asyncio.sleep(0.5)
+    logger.info("all assertions passed")
 
-    logger.info("stopping evoker (fired %d times)", evoker.fire_count)
-    await evoker.stop()
-    logger.info("done")
+    # ── Cleanup ────────────────────────────────────────────────────────
+    shutil.rmtree(tmpdir, ignore_errors=True)
+    logger.info("tmpdir cleaned: %s", tmpdir)
 
 
 if __name__ == "__main__":

@@ -26,6 +26,14 @@ class IMessageStore(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    async def get_messages_after(
+        self, cursor_ts: int | None, limit: int
+    ) -> list[DomainMessage]:
+        """Return messages newer than cursor_ts (Unix millisecond timestamp), up to limit.
+        If cursor_ts is None, returns the most recent messages."""
+        raise NotImplementedError
+
+    @abstractmethod
     async def prune(self, keep: int) -> int:
         """Remove old messages, keeping the most recent `keep` entries.
         Returns the number of deleted rows."""
@@ -73,11 +81,3 @@ class IPromptBuilder(ABC):
         """Returns (system_prompt, user_context)."""
         raise NotImplementedError
 
-
-class IChannelSelector(ABC):
-    """Select which channels to evoke on."""
-
-    @abstractmethod
-    def select_targets(self) -> list[tuple[str, str]]:
-        """Returns [(guild_id, channel_id), ...]."""
-        raise NotImplementedError

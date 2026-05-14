@@ -68,6 +68,38 @@ class TestJsonlParsing:
         actions = BridgeClient._parse_jsonl("[1, 2, 3]")
         assert len(actions) == 0
 
+    def test_multiline_json_object(self) -> None:
+        content = (
+            '{"type":"reply","content":"long text that gets'
+            '\n split here","target_id":"m1"}\n'
+        )
+        actions = BridgeClient._parse_jsonl(content)
+        assert len(actions) == 1
+        assert actions[0].type == "reply"
+        assert "long text that gets" in actions[0].content
+        assert "split here" in actions[0].content
+        assert actions[0].target_id == "m1"
+
+    def test_multiline_json_with_complete_sibling(self) -> None:
+        content = (
+            '{"type":"reply","content":"broken'
+            '\n line","target_id":"m1"}\n'
+            '{"type":"silent"}\n'
+        )
+        actions = BridgeClient._parse_jsonl(content)
+        assert len(actions) == 2
+        assert actions[0].type == "reply"
+        assert actions[1].type == "silent"
+
+    def test_multiline_json_continuation_no_brace(self) -> None:
+        content = (
+            '{"type":"reply","content":"…some text'
+            '\n","target_id":"m9"}\n'
+        )
+        actions = BridgeClient._parse_jsonl(content)
+        assert len(actions) == 1
+        assert actions[0].target_id == "m9"
+
 
 class TestActionsToText:
     def test_roundtrip(self) -> None:

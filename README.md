@@ -1,13 +1,13 @@
 # Salieri
 
-QQ 群聊 Bot 的自主唤起网关。作为 Satori 协议与 MemoryBridge 之间的中间层，通过随机计时器自主决定何时观察群聊并发言，而非被动等待 @提及。
+QQ 群聊 Bot 的自主唤起网关。作为 Satori 协议与 MemoryBridge 之间的中间层，通过闹钟 + 调度双层结构自主决定何时观察群聊并发言，而非被动等待 @提及。
 
 ## 架构
 
 ```
 ┌──────────┐    ┌──────────────┐    ┌──────────────┐    ┌──────────────┐
 │   QQ     │───→│ Satori 适配器 │───→│   Salieri    │───→│ MemoryBridge │
-│          │←───│ (localhost:   │←───│  (唤起引擎)   │←───│ (LLM + 记忆)  │
+│          │←───│ (localhost:   │←───│ (闹钟+调度)   │←───│ (LLM + 记忆)  │
 │          │    │   5600)       │    │              │    │ (localhost:  │
 └──────────┘    └──────────────┘    └──────────────┘    │   8000)      │
                                                          └──────────────┘
@@ -17,7 +17,7 @@ Salieri 的职责是"管道"，不做推理：
 
 1. **接收** — 通过 WebSocket 接收 Satori 推送的群聊消息
 2. **持久化** — 将消息存入本地 SQLite 数据库
-3. **唤起** — 定时从 DB 读取新消息，构建提示词，调用 MemoryBridge 获取 LLM 响应
+3. **唤起** — 闹钟定时触发调度层，调度层决定是否调用 MemoryBridge 获取 LLM 响应
 4. **执行** — 解析 LLM 结构化输出，通过 Satori 向群聊发送/回复消息
 
 详细设计文档见 [`docs/DESIGN.md`](docs/DESIGN.md)。
@@ -99,7 +99,7 @@ uv run salieri
 1. 连接 MemoryBridge 创建会话
 2. 从 Satori 拉取最近消息作为热机数据
 3. 启动 WebSocket 监听 + 会话同步
-4. 每 15 秒检查一次新消息，决定是否唤起 LLM
+4. 闹钟按配置间隔触发，调度层检查新消息并决定是否唤起 LLM
 
 ## 从 Release 安装
 
@@ -117,22 +117,23 @@ python3 salieri.pyz           # 启动
 
 ## 唤起机制
 
-Salieri 的核心是**双级随机计时器**：
+Salieri 采用**闹钟 + 调度双层结构**：
 
 ```
-┌────────── 长时间静默 ──────────┐
-│  (30-120 分钟随机间隔)          │
-│                                 │
-│  检查消息丰富度 → 不足则跳过     │
-│         ↓ 足够                  │
-│  ┌── 活跃窗口 (5-15 分钟) ──┐  │
-│  │  短周期 (30-180 秒)       │  │
-│  │  Bot 在此窗口内活跃发言    │  │
-│  └── 窗口结束 ──────────────┘  │
-│         ↓                      │
-│  返回长时间静默                  │
-└────────────────────────────────┘
+┌─ AlarmClock (闹钟层) ────────────────────┐
+│  随机间隔 [ALARM_MIN, ALARM_MAX] 秒触发   │
+│  未来可扩展：睡觉时间、活跃时段等           │
+│         ↓ tick                            │
+│  ┌─ Scheduler (调度层) ───────────────┐  │
+│  │  当前：每次 tick 都触发一次 LLM 请求  │  │
+│  │  未来：自行决定说话频率、响应 @、     │  │
+│  │  突发检测、LLM 设置下次检查时间等     │  │
+│  └────────────────────────────────────┘  │
+└─────────────────────────────────────────┘
 ```
+
+- **闹钟层**：纯粹的时间通知者，不关心调度逻辑。未来可扩展复杂定时策略（如夜间静默）。
+- **调度层**：决定何时说话、说什么。目前简单地响应每次 tick，未来将成为复杂的策略引擎。
 
 每次唤起时，Salieri 将最近 N 条消息（可配置 `CONTEXT_WINDOW_SIZE`）作为上下文，附加在提示词中一起发送给 MemoryBridge。
 
@@ -157,12 +158,11 @@ LLM 通过结构化 JSONL 输出决定行为：
 | `MEMORY_BRIDGE_URL` | `http://localhost:8000` | MemoryBridge 地址 |
 | `AGENT_ID` | `salieri-bot` | Bot 身份标识 |
 | `AGENT_SESSION_ID` | `default` | 会话标识 |
+| `ALARM_MIN_INTERVAL` | `10` | 闹钟最小间隔（秒） |
+| `ALARM_MAX_INTERVAL` | `10` | 闹钟最大间隔（秒） |
 | `CONTEXT_WINDOW_SIZE` | `50` | 每次唤起携带的消息数上限 |
 | `MAX_STORED_MESSAGES` | `500` | 本地数据库保留的最大消息数 |
-| `EVOCATION_LONG_MIN` | `1800` | 长时间静默下限（秒） |
-| `EVOCATION_LONG_MAX` | `7200` | 长时间静默上限（秒） |
-| `EVOCATION_SHORT_MIN` | `30` | 活跃窗口内短周期下限（秒） |
-| `EVOCATION_SHORT_MAX` | `180` | 活跃窗口内短周期上限（秒） |
+| `SYNC_WATCHDOG_INTERVAL` | `300` | 会话同步看门狗间隔（秒） |
 | `PERSONALITY_FILE` | `prompts/personality.md` | 人格描述文件路径 |
 | `INSTRUCTION_FILE` | `prompts/instruction.md` | 行为指令文件路径 |
 | `LLM_MODEL` | `deepseek-chat` | 传递给 MemoryBridge 的模型名 |
@@ -198,7 +198,8 @@ src/salieri/
 │   ├── message.py       # DomainMessage 数据类
 │   ├── action.py        # BotAction 数据类
 │   ├── observer.py      # 消息监听 → 持久化
-│   ├── evoker.py        # 唤起引擎
+│   ├── alarm.py         # 闹钟（随机间隔 tick 生成器）
+│   ├── scheduler.py     # 调度层（决定何时说话）
 │   ├── prompt.py        # 提示词构建
 │   ├── brain.py         # MemoryBridge 调用 + JSONL 解析
 │   ├── actions.py       # BotAction → 消息发送

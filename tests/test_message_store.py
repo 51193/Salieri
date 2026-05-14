@@ -84,8 +84,8 @@ class TestMessageStoreSave:
 
         recent = await store.get_recent(5)
         assert len(recent) == 5
-        assert recent[0].message_id == "msg-0"
-        assert recent[4].message_id == "msg-4"
+        assert recent[0].message_id == "msg-5"
+        assert recent[4].message_id == "msg-9"
 
 
 class TestPrune:
@@ -138,7 +138,7 @@ class TestSessionSnapshots:
         await store.save(make_msg("b", content_text="second", timestamp=2))
         await store.save(make_msg("c", content_text="third", timestamp=3))
 
-        after = await store.get_messages_after("a", 10)
+        after = await store.get_messages_after(1, 10)
         assert len(after) == 2
         assert after[0].content_text == "second"
         assert after[1].content_text == "third"

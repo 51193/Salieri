@@ -4,15 +4,15 @@
 
 Salieri 是一个 QQ 群聊 Bot 的**自主唤起网关**。它作为 Satori 协议与 MemoryBridge 之间的中间层：
 
-- **不被动回复**：Bot 不由 @提及触发，而是通过随机计时器自主决定何时观察群聊、何时发言。
+- **不被动回复**：Bot 不由 @提及触发，而是通过闹钟 + 调度双层结构自主决定何时观察群聊、何时发言。
 - **不做推理**：Bot 的"大脑"完全由 MemoryBridge 提供（LLM 调用 + 记忆检索）。
 - **只做管道**：接收消息 → 解析 → 持久化 → 构建提示词 → 发送 MemoryBridge → 解析动作 → 发送消息。
 
 ```
 ┌──────────┐    ┌──────────────┐    ┌──────────────┐    ┌──────────┐
 │   QQ     │───→│ Satori 适配器 │───→│   Salieri    │───→│MemoryBridge│
-│          │←───│ (localhost:   │←───│  (WebHook +   │←───│ (LLM+记忆) │
-│          │    │   5600)       │    │   唤起引擎)   │    │(localhost: │
+│          │←───│ (localhost:   │←───│  (闹钟+调度)   │←───│ (LLM+记忆) │
+│          │    │   5600)       │    │              │    │(localhost: │
 └──────────┘    └──────────────┘    └──────────────┘    │   8000)    │
                                                          └──────────┘
 ```
@@ -58,7 +58,8 @@ main.py                         # 入口，组装所有组件
   ├── core/                     # 领域核心：不依赖外部协议/框架
   │   ├── ports.py              # 所有接口定义 (ABC)
   │   ├── observer.py           # 消息监听 → 存入 IMessageStore
-  │   ├── evoker.py             # 唤起引擎（依赖 ITimer + IBrain + IPromptBuilder）
+  │   ├── alarm.py              # 闹钟（随机间隔 tick 生成器）
+  │   ├── scheduler.py          # 调度层（决定何时说话）
   │   ├── prompt.py             # 提示词构建（读人格文档 + 指令文档 + 上下文）
   │   ├── brain.py              # 调用 IBrain → 解析结构化输出 → 返回 BotAction 列表
   │   └── actions.py            # 动作执行器（BotAction → IMessageSink）
@@ -180,13 +181,13 @@ CREATE INDEX IF NOT EXISTS idx_channel ON messages(channel_id);
 
 ### 4.6 MemoryBridge Session 记录
 
-本地需持久化发给 MemoryBridge 的历史 exchange（用于 session 丢失后重建）：
+本地区持久化 session snapshot（用于 session 丢失后重建）：
 
 ```sql
-CREATE TABLE IF NOT EXISTS bridge_exchanges (
+CREATE TABLE IF NOT EXISTS session_snapshots (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    role         TEXT NOT NULL,     -- 'user' | 'assistant'
-    content      TEXT NOT NULL,
+    messages     TEXT NOT NULL,
+    sha          TEXT NOT NULL UNIQUE,
     created_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
 ```
@@ -200,8 +201,8 @@ class IMessageStore(ABC):
     """消息持久化"""
     async def save(self, msg: DomainMessage) -> None: ...
     async def get_recent(self, limit: int) -> list[DomainMessage]: ...
-    async def get_range(self, start: float, end: float) -> list[DomainMessage]: ...
-    async def prune(self, keep: int) -> int: ...  # 裁剪，保留最近 N 条
+    async def get_messages_after(self, cursor_id: str | None, limit: int) -> list[DomainMessage]: ...
+    async def prune(self, keep: int) -> int: ...
 
 class IMessageSource(ABC):
     """消息来源（接收侧）"""
@@ -209,29 +210,17 @@ class IMessageSource(ABC):
 
 class IMessageSink(ABC):
     """消息发送（发送侧）"""
-    async def send(self, channel_id: str, content: str, referrer: dict | None) -> str: ...
-    # 返回 sent message_id
+    async def send(self, channel_id: str, content: str, referrer: dict | None) -> DomainMessage: ...
 
 class IBrain(ABC):
     """LLM 大脑"""
     async def consult(
         self, system_prompt: str, user_context: str
     ) -> list[BotAction]: ...
-    # 内部处理 session 管理 + MemoryBridge 调用 + 输出解析
 
 class IPromptBuilder(ABC):
     """提示词构建"""
     def build(self, context: list[DomainMessage]) -> tuple[str, str]: ...
-    # 返回 (system_prompt, user_context)
-
-class ITimer(ABC):
-    """计时器抽象"""
-    async def sleep(self, seconds: float) -> None: ...
-
-class IChannelSelector(ABC):
-    """群聊选择策略"""
-    def select_targets(self) -> list[tuple[str, str]]: ...
-    # 返回 [(guild_id, channel_id), ...]
 ```
 
 ## 六、模块详细设计
@@ -252,8 +241,6 @@ User Context 格式（由最近 N 条 DomainMessage 格式化）：
 ...
 ```
 
-行为指令模板从 `instruction.md` 读取（不再硬编码在代码中）。`instruction.md` 包含输出格式说明等。
-
 ### 6.2 `core/brain.py` — 大脑
 
 职责：组合 prompt → IBrain → 解析 → BotAction。
@@ -263,7 +250,7 @@ User Context 格式（由最近 N 条 DomainMessage 格式化）：
 2. `brain.consult(system, user)` → `list[BotAction]`
 3. 返回 BotAction 列表
 
-不在此层处理 session 管理——session 管理由 `bridge/session.py` 内部封装。
+Session 管理由 `bridge/session.py` 内部封装。Brain 还负责 session snapshot 同步（SHA 去重持久化）和看门狗定时同步。
 
 ### 6.3 `core/actions.py` — 动作执行器
 
@@ -275,31 +262,25 @@ User Context 格式（由最近 N 条 DomainMessage 格式化）：
 | `send` | `send(channel_id, content_with_mentions, referrer=None)` |
 | `reply` | `send(channel_id, content_with_mentions, referrer={message_id: target_id})` |
 
-其中 `content_with_mentions` 将 `mention_ids` 转换为 `<at id="xxx"/>` 元素拼接。
-
 ### 6.4 `core/observer.py` — 消息监听
 
 职责：接收 DomainMessage，存入 IMessageStore。
 
-- 由 WebHook 适配器驱动（不是主动拉取）
+- 由 WebSocket 适配器驱动（不是主动拉取）
 - 每次收到消息事件，转为 DomainMessage，调用 `IMessageStore.save()`
-- WebHook 事件中识别目标频道（由 IChannelSelector 判断是否需要处理）
 
 ### 6.5 `adapters/satori/client.py` — Satori HTTP 客户端
 
 实现 `IMessageSource` + `IMessageSink`：
 
 - `fetch_recent()`: 调用 `POST /message.list`，解析返回的消息列表
-- `send()`: 调用 `POST /message.create`，附加 referrer（被动请求）
-
-必要请求头：`Authorization: Bearer {token}`, `Satori-Platform: {platform}`, `Satori-User-ID: {bot_user_id}`
+- `send()`: 调用 `POST /message.create`
 
 ### 6.6 `adapters/bridge/session.py` — Session 管理
 
 职责：
 - 维护单一 `agent_id` + `session_id`（配置项）
-- `ensure_session()`: 如果没有 session，创建；如果 404，从本地 exchange 重建
-- 重建方式：读取 `bridge_exchanges` 表中最近的 exchange，作为 `initial_messages` 调用 `POST /v1/sessions`
+- `ensure_session()`: 如果没有 session，创建；如果 404，从本地 session snapshot 重建
 - 会话重建过程对 core 层透明
 
 ### 6.7 `adapters/bridge/client.py` — MemoryBridge HTTP 客户端
@@ -307,11 +288,9 @@ User Context 格式（由最近 N 条 DomainMessage 格式化）：
 实现 `IBrain`：
 
 - `consult()`:
-  1. `session.ensure_session()`
-  2. 调用 `POST /v1/chat/completions`
-  3. 解析响应文本为 `list[BotAction]`（按行 JSON 解析）
-  4. 将本次 exchange 存入本地 `bridge_exchanges` 表（user+assistant pair）
-  5. 返回 BotAction 列表
+  1. 调用 `POST /v1/chat/completions`
+  2. 解析响应文本为 `list[BotAction]`（按行 JSON 解析）
+  3. 返回 BotAction 列表
 
 请求中不使用流式（`stream=false`），Bot 不需要打字机效果。
 
@@ -323,30 +302,39 @@ FastAPI 路由：`POST /satori/events`
 - 验证 `Satori-Opcode: 0`（EVENT）
 - 仅处理 `type: "message-created"` 事件
 - 提取事件字段 → 构造 DomainMessage → 提交给 Observer
-- 不做任何业务判断
 
 ## 七、唤起引擎
 
-### 7.1 双级随机计时器
+### 7.1 闹钟 + 调度双层结构
+
+Salieri 的唤起分为两层：
 
 ```
-长期计时器 (30~120 min 随机)
-    ↓ 触发
-进入活跃窗口 (5~15 min 随机)
-    ↓
-短期计时器1 (30~180s 随机) → 唤起 LLM → 执行动作 → 
-短期计时器2 (30~180s 随机) → 唤起 LLM → 执行动作 → ...
-    ↓ 窗口结束
-回到长期计时器等待
+┌─ AlarmClock (闹钟层) ────────────────────┐
+│  随机间隔 [ALARM_MIN, ALARM_MAX] 秒触发   │
+│  纯粹的时间通知者，不关心调度逻辑           │
+│  未来可扩展：睡觉时间、活跃时段等           │
+│         ↓ tick (闹钟通知调度层)            │
+│  ┌─ Scheduler (调度层) ───────────────┐  │
+│  │  当前：每次 tick 都触发一次 LLM 请求  │  │
+│  │  未来：自行决定说话频率、响应 @、     │  │
+│  │  突发检测、LLM 设置下次检查时间等     │  │
+│  └────────────────────────────────────┘  │
+└─────────────────────────────────────────┘
 ```
 
-### 7.2 唤起流程
+- **闹钟层（AlarmClock）**：只管"到时间了通知一下"。对于调度层来说只是建议，调度层可以忽略。间隔在 `[ALARM_MIN_INTERVAL, ALARM_MAX_INTERVAL]` 之间随机。当 min == max 时为精确间隔。
+- **调度层（Scheduler）**：决定是否以及如何响应。目前简单地每次 tick 都走一遍完整流程（取消息 → 调 LLM → 执行动作 → 更新游标 → 同步 session）。未来将成为复杂的策略引擎。
 
-1. 短期计时器触发
-2. 从 `IMessageStore` 获取最近 `CONTEXT_WINDOW_SIZE` 条消息
-3. 调用 `core/brain.py` 获取 `BotAction` 列表
-4. 调用 `core/actions.py` 依次执行动作
-5. 若窗口未结束，重新设定下一个短期计时器
+### 7.2 调度流程（当前）
+
+1. 闹钟触发 tick
+2. 调度层从 `IMessageStore` 获取 cursor 之后的新消息
+3. 调用 `brain.think(messages)` 获取 `BotAction` 列表
+4. 通过 `ActionExecutor` 依次执行动作
+5. 更新 cursor 到最新消息 ID
+6. 等待 1 秒（MemoryBridge 将 session 更新推迟到 BackgroundTask，在 HTTP 响应之后才执行）
+7. 同步 session snapshot
 
 ## 八、预热流程
 
@@ -354,11 +342,11 @@ FastAPI 路由：`POST /satori/events`
 
 1. 通过 `IMessageSource.fetch_recent()` 拉取目标频道最近的历史消息
 2. 存入 `IMessageStore`
-3. 等待消息数量达到 `CONTEXT_WINDOW_MIN`
-4. 创建 MemoryBridge session（带上近期 exchange）
-5. 启动唤起引擎
+3. 创建 MemoryBridge session
+4. 设置 cursor 初始位置
+5. 启动 WebSocket 监听 + session 同步看门狗 + 主循环
 
-预热期间 WebHook 已启动，实时消息同步存入。
+预热期间 WebSocket 已启动，实时消息同步存入。
 
 ## 九、配置项（`.env`）
 
@@ -369,11 +357,6 @@ SATORI_TOKEN=amadeus
 SATORI_PLATFORM=qq
 SATORI_BOT_USER_ID=
 
-# ── Salieri WebHook ──
-SALIERI_HOST=0.0.0.0
-SALIERI_PORT=5700
-SALIERI_WEBHOOK_TOKEN=
-
 # ── MemoryBridge ──
 MEMORY_BRIDGE_URL=http://localhost:8000
 MEMORY_BRIDGE_TOKEN=
@@ -382,18 +365,14 @@ MEMORY_BRIDGE_TOKEN=
 AGENT_ID=salieri-bot
 AGENT_SESSION_ID=default
 
-# ── 唤起 ──
-EVOCATION_LONG_MIN=1800
-EVOCATION_LONG_MAX=7200
-EVOCATION_WINDOW_MIN=300
-EVOCATION_WINDOW_MAX=900
-EVOCATION_SHORT_MIN=30
-EVOCATION_SHORT_MAX=180
+# ── 闹钟 ──
+ALARM_MIN_INTERVAL=10
+ALARM_MAX_INTERVAL=10
 
 # ── 上下文 ──
 CONTEXT_WINDOW_SIZE=50
-CONTEXT_WINDOW_MIN=10
 MAX_STORED_MESSAGES=500
+SYNC_WATCHDOG_INTERVAL=300
 
 # ── 提示词 ──
 PERSONALITY_FILE=prompts/personality.md
@@ -409,15 +388,14 @@ MVP 仅实现最简链路，验证从接收消息到发送消息的完整通道�
 
 **包含**：
 - WebHook 接收消息事件 → 解析 → 持久化
-- 手动触发（或简单定时器）→ 构建提示词 → MemoryBridge 调用 → 解析动作 → 发送消息
+- 闹钟 + 调度双层结构 → 构建提示词 → MemoryBridge 调用 → 解析动作 → 发送消息
 - Satori 元素解析/序列化（仅核心元素：text, at, quote, img）
 - Session 管理（创建/重建）
 
 **不包含**（预留位置）：
-- 双级随机计时器 → 用简单定时器或手动触发代替
 - 完整元素库 → 先实现核心元素，其余元素模型预留
-- 预热逻辑 → 直接用 message.list 获取一次
-- IChannelSelector 策略封装 → 硬编码单频道
+- Schedule 层的复杂策略 → 当前为简单 tick 响应
+- 多频道支持 → 硬编码单频道
 - 按钮/交互事件处理
 - 消息编辑/撤回
 
@@ -448,7 +426,8 @@ Salieri/
 │       │   ├── message.py          # DomainMessage dataclass
 │       │   ├── action.py           # BotAction dataclass
 │       │   ├── observer.py         # 消息监听 → IMessageStore
-│       │   ├── evoker.py           # 唤起引擎
+│       │   ├── alarm.py            # 闹钟（随机间隔 tick 生成器）
+│       │   ├── scheduler.py        # 调度层（决定何时说话）
 │       │   ├── prompt.py           # 提示词构建
 │       │   ├── brain.py            # LLM 调用 + 输出解析
 │       │   └── actions.py          # 动作执行器
@@ -477,10 +456,10 @@ Salieri/
 │
 └── tests/
     ├── __init__.py
-    ├── test_elements.py
+    ├── test_alarm.py
+    ├── test_scheduler.py
     ├── test_parser.py
     ├── test_serializer.py
-    ├── test_observer.py
     ├── test_prompt.py
     ├── test_brain.py
     ├── test_actions.py
@@ -515,13 +494,14 @@ Salieri/
 - **本阶段完成后：完整链路可手动触发跑通**
 
 ### Phase 4: 唤起引擎 + 预热（跑通自主唤起）
-- `core/evoker.py`（双级计时器）
+- `core/alarm.py`（闹钟 tick 生成器）
+- `core/scheduler.py`（调度层——当前为简单 tick 响应）
 - `main.py`（组装所有组件）
 - `adapters/satori/client.py`（IMessageSource：message.list）
-- 测试：唤起引擎集成测试
+- 测试：闹钟 + 调度层集成测试
 
 ### Phase 5: 扩展（非 MVP）
 - 完整元素库（所有标准元素）
-- IChannelSelector 策略封装
-- 按钮/交互事件
+- 调度层复杂策略（响应 @、突发检测、LLM 设置检查间隔）
 - 多频道支持
+- 按钮/交互事件

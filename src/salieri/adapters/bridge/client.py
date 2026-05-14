@@ -32,7 +32,6 @@ class BridgeClient(IBrain):
     def __init__(self, settings: Settings) -> None:
         self._base_url: str = settings.memory_bridge_url.rstrip("/")
         self._token: str = settings.memory_bridge_token
-        self._model: str = settings.llm_model
         self._agent_id: str = settings.agent_id
         self._session_id: str = settings.agent_session_id
 
@@ -114,7 +113,6 @@ class BridgeClient(IBrain):
         ]
 
         body: dict[str, object] = {
-            "model": self._model,
             "messages": messages,
             "agent_id": self._agent_id,
             "agent_session_id": self._session_id,

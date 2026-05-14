@@ -49,8 +49,5 @@ class Settings(BaseSettings):
     personality_file: str = "prompts/personality.md"
     instruction_file: str = "prompts/instruction.md"
 
-    # ── LLM ──
-    llm_model: str = "deepseek-chat"
-
     # ── Database ──
     db_path: str = "data/salieri.db"

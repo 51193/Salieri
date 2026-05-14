@@ -454,9 +454,6 @@ SYNC_WATCHDOG_INTERVAL=300
 # ── 提示词 ──
 PERSONALITY_FILE=prompts/personality.md
 INSTRUCTION_FILE=prompts/instruction.md
-
-# ── LLM ──
-LLM_MODEL=deepseek-chat
 ```
 
 ## 十、MVP 范围

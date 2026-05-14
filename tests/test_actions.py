@@ -28,9 +28,7 @@ class TestActionExecutor:
     @pytest.fixture
     def mock_sink(self) -> AsyncMock:
         sink = AsyncMock()
-        sink.send = AsyncMock(
-            return_value=make_sent_msg("sent-1", "ch-test")
-        )
+        sink.send = AsyncMock(return_value=make_sent_msg("sent-1", "ch-test"))
         return sink
 
     async def test_execute_send_action(self, mock_sink: AsyncMock) -> None:
@@ -53,9 +51,9 @@ class TestActionExecutor:
         assert args[0] == "ch-test"
         assert args[2] == {"message_id": "m-123"}
 
-    async def test_execute_silent_action(self, mock_sink: AsyncMock) -> None:
+    async def test_execute_next_glance_skipped(self, mock_sink: AsyncMock) -> None:
         executor = ActionExecutor(mock_sink, "ch-test")
-        actions = [BotAction(type="silent")]
+        actions = [BotAction(type="next_glance", content="fast")]
         await executor.execute(actions)
 
         mock_sink.send.assert_not_awaited()
@@ -64,7 +62,7 @@ class TestActionExecutor:
         executor = ActionExecutor(mock_sink, "ch-test")
         actions = [
             BotAction(type="send", content="first"),
-            BotAction(type="silent"),
+            BotAction(type="next_glance", content="done"),
             BotAction(type="send", content="second"),
         ]
         await executor.execute(actions)

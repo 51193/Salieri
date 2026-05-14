@@ -26,8 +26,7 @@ class ActionExecutor:
             await self._execute_one(action)
 
     async def _execute_one(self, action: BotAction) -> None:
-        if action.type == "silent":
-            structured_info(logger, "action: silent")
+        if action.type == "next_glance":
             return
 
         referrer: dict[str, object] | None = None

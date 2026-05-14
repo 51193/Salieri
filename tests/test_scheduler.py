@@ -1,4 +1,4 @@
-"""Tests for Scheduler."""
+"""Tests for Scheduler state machine."""
 
 from __future__ import annotations
 
@@ -12,10 +12,11 @@ from salieri.core.actions import ActionExecutor
 from salieri.core.brain import Brain
 from salieri.core.cursor import Cursor
 from salieri.core.message import DomainMessage
-from salieri.core.scheduler import Scheduler
+from salieri.core.notifier import CombinedNotifier, MentionNotifier
+from salieri.core.scheduler import Scheduler, _random_interval
 
 
-def make_message(msg_id: str, text: str) -> DomainMessage:
+def make_message(msg_id: str, text: str, timestamp: int = 1000) -> DomainMessage:
     return DomainMessage(
         message_id=msg_id,
         channel_id="c1",
@@ -24,246 +25,285 @@ def make_message(msg_id: str, text: str) -> DomainMessage:
         user_display_name="Alice",
         content_raw=text,
         content_text=text,
-        timestamp=1000,
+        timestamp=timestamp,
     )
 
 
-class TestScheduler:
-    """Tests for Scheduler.tick() with mocked dependencies."""
+class TestExtractNextGlance:
+    def test_extracts_next_glance(self) -> None:
+        actions = [
+            BotAction(type="send", content="hello"),
+            BotAction(type="next_glance", content="fast"),
+        ]
+        assert Scheduler._extract_next_glance(actions) == "fast"
+
+    def test_defaults_to_done_when_none(self) -> None:
+        actions = [BotAction(type="send", content="hello")]
+        assert Scheduler._extract_next_glance(actions) == "done"
+
+    def test_defaults_to_done_when_empty(self) -> None:
+        assert Scheduler._extract_next_glance([]) == "done"
+
+    def test_picks_first_next_glance(self) -> None:
+        actions = [
+            BotAction(type="next_glance", content="middle"),
+            BotAction(type="next_glance", content="fast"),
+        ]
+        assert Scheduler._extract_next_glance(actions) == "middle"
+
+
+class TestRandomInterval:
+    def test_fixed_returns_exact(self) -> None:
+        assert _random_interval(5.0, 5.0) == 5.0
+
+    def test_random_within_bounds(self) -> None:
+        for _ in range(20):
+            val = _random_interval(1.0, 10.0)
+            assert 1.0 <= val <= 10.0
+
+
+class TestSchedulerTransitions:
+    """Test individual state handler transitions."""
 
     @pytest.fixture
     def mock_brain(self) -> MagicMock:
-        brain = MagicMock(spec=Brain)
-        brain.think = AsyncMock(return_value=[BotAction(type="send", content="hello")])
-        brain.sync_session = AsyncMock()
-        return brain
+        return MagicMock(spec=Brain)
 
     @pytest.fixture
     def mock_store(self) -> AsyncMock:
-        store = AsyncMock()
-        store.get_messages_after = AsyncMock(return_value=[])
-        return store
+        return AsyncMock()
+
+    @pytest.fixture
+    def mock_cursor(self) -> MagicMock:
+        c = MagicMock(spec=Cursor)
+        c.get.return_value = None
+        return c
 
     @pytest.fixture
     def mock_executor(self) -> AsyncMock:
-        executor = AsyncMock(spec=ActionExecutor)
-        executor.execute = AsyncMock()
-        return executor
+        return AsyncMock(spec=ActionExecutor)
 
     @pytest.fixture
-    def cursor(self, tmp_path: str) -> Cursor:
-        return Cursor(path=f"{tmp_path}/.cursor")
+    def mock_notifier(self) -> AsyncMock:
+        return AsyncMock(spec=CombinedNotifier)
 
-    async def test_tick_calls_brain_think_with_messages(
+    @pytest.fixture
+    def mock_mention_notifier(self) -> MagicMock:
+        mn = MagicMock(spec=MentionNotifier)
+        mn.reset = MagicMock()
+        return mn
+
+    def _make_scheduler(
         self,
         mock_brain: MagicMock,
         mock_store: AsyncMock,
+        mock_cursor: MagicMock,
         mock_executor: AsyncMock,
-        cursor: Cursor,
-    ) -> None:
-        msgs = [make_message("m1", "hello world")]
-        mock_store.get_messages_after = AsyncMock(return_value=msgs)
-
-        scheduler = Scheduler(mock_brain, mock_store, cursor, mock_executor, 50)
-        stop = asyncio.Event()
-
-        await scheduler.tick(stop)
-
-        mock_brain.think.assert_awaited_once_with(msgs)
-
-    async def test_tick_executes_actions_from_brain(
-        self,
-        mock_brain: MagicMock,
-        mock_store: AsyncMock,
-        mock_executor: AsyncMock,
-        cursor: Cursor,
-    ) -> None:
-        actions = [BotAction(type="send", content="hi")]
-        mock_brain.think = AsyncMock(return_value=actions)
-        mock_store.get_messages_after = AsyncMock(
-            return_value=[make_message("m1", "yo")]
+        mock_notifier: AsyncMock,
+        mock_mention_notifier: MagicMock,
+    ) -> Scheduler:
+        return Scheduler(
+            brain=mock_brain,
+            store=mock_store,
+            cursor=mock_cursor,
+            executor=mock_executor,
+            notifier=mock_notifier,
+            mention_notifier=mock_mention_notifier,
+            context_window_size=50,
         )
 
-        scheduler = Scheduler(mock_brain, mock_store, cursor, mock_executor, 50)
-        stop = asyncio.Event()
+    # ── IDLE → THINKING ────────────────────────────────────────────────
 
-        await scheduler.tick(stop)
-
-        mock_executor.execute.assert_awaited_once_with(actions)
-
-    async def test_tick_updates_cursor_after_think(
+    async def test_idle_notified_transitions_to_thinking(
         self,
         mock_brain: MagicMock,
         mock_store: AsyncMock,
+        mock_cursor: MagicMock,
         mock_executor: AsyncMock,
-        cursor: Cursor,
+        mock_notifier: AsyncMock,
+        mock_mention_notifier: MagicMock,
     ) -> None:
-        msgs = [make_message("m_last", "last")]
-        mock_store.get_messages_after = AsyncMock(return_value=msgs)
-
-        scheduler = Scheduler(mock_brain, mock_store, cursor, mock_executor, 50)
+        mock_notifier.wait = AsyncMock(return_value=False)
+        scheduler = self._make_scheduler(
+            mock_brain, mock_store, mock_cursor, mock_executor,
+            mock_notifier, mock_mention_notifier,
+        )
         stop = asyncio.Event()
+        await scheduler._handle_idle(stop)
+        mock_mention_notifier.reset.assert_called_once()
+        assert scheduler._state.value == 2  # THINKING
 
-        await scheduler.tick(stop)
-
-        assert cursor.get() == 1000
-
-    async def test_tick_skips_cursor_update_when_no_messages(
+    async def test_idle_stop_does_not_transition(
         self,
         mock_brain: MagicMock,
         mock_store: AsyncMock,
+        mock_cursor: MagicMock,
         mock_executor: AsyncMock,
-        cursor: Cursor,
+        mock_notifier: AsyncMock,
+        mock_mention_notifier: MagicMock,
+    ) -> None:
+        mock_notifier.wait = AsyncMock(return_value=True)
+        scheduler = self._make_scheduler(
+            mock_brain, mock_store, mock_cursor, mock_executor,
+            mock_notifier, mock_mention_notifier,
+        )
+        await scheduler._handle_idle(asyncio.Event())
+        assert scheduler._state.value == 1  # still IDLE
+
+    # ── THINKING → IDLE (done) ─────────────────────────────────────────
+
+    async def test_thinking_next_glance_done_transitions_to_idle(
+        self,
+        mock_brain: MagicMock,
+        mock_store: AsyncMock,
+        mock_cursor: MagicMock,
+        mock_executor: AsyncMock,
+        mock_notifier: AsyncMock,
+        mock_mention_notifier: MagicMock,
     ) -> None:
         mock_store.get_messages_after = AsyncMock(return_value=[])
-        cursor.set_initial(999)
+        mock_brain.think = AsyncMock(return_value=[
+            BotAction(type="next_glance", content="done"),
+        ])
+        mock_brain.sync_session = AsyncMock()
+        scheduler = self._make_scheduler(
+            mock_brain, mock_store, mock_cursor, mock_executor,
+            mock_notifier, mock_mention_notifier,
+        )
+        scheduler._state = scheduler._state.__class__.THINKING  # type: ignore[attr-defined]
+        await scheduler._handle_thinking(asyncio.Event())
+        assert scheduler._state.value == 1  # IDLE
 
-        scheduler = Scheduler(mock_brain, mock_store, cursor, mock_executor, 50)
-        stop = asyncio.Event()
+    # ── THINKING → WAITING (speed) ─────────────────────────────────────
 
-        await scheduler.tick(stop)
-
-        assert cursor.get() == 999
-
-    async def test_tick_syncs_session(
+    async def test_thinking_next_glance_fast_transitions_to_waiting(
         self,
         mock_brain: MagicMock,
         mock_store: AsyncMock,
+        mock_cursor: MagicMock,
         mock_executor: AsyncMock,
-        cursor: Cursor,
+        mock_notifier: AsyncMock,
+        mock_mention_notifier: MagicMock,
     ) -> None:
-        scheduler = Scheduler(mock_brain, mock_store, cursor, mock_executor, 50)
-        stop = asyncio.Event()
+        mock_store.get_messages_after = AsyncMock(return_value=[])
+        mock_brain.think = AsyncMock(return_value=[
+            BotAction(type="next_glance", content="fast"),
+        ])
+        mock_brain.sync_session = AsyncMock()
+        scheduler = self._make_scheduler(
+            mock_brain, mock_store, mock_cursor, mock_executor,
+            mock_notifier, mock_mention_notifier,
+        )
+        scheduler._state = scheduler._state.__class__.THINKING  # type: ignore[attr-defined]
+        await scheduler._handle_thinking(asyncio.Event())
+        assert scheduler._state.value == 3  # WAITING
 
-        await scheduler.tick(stop)
+    # ── THINKING → sends messages ──────────────────────────────────────
 
-        mock_brain.sync_session.assert_awaited_once()
-
-    async def test_tick_handles_store_error_gracefully(
+    async def test_thinking_executes_send_actions(
         self,
         mock_brain: MagicMock,
         mock_store: AsyncMock,
+        mock_cursor: MagicMock,
         mock_executor: AsyncMock,
-        cursor: Cursor,
+        mock_notifier: AsyncMock,
+        mock_mention_notifier: MagicMock,
+    ) -> None:
+        mock_store.get_messages_after = AsyncMock(return_value=[])
+        mock_brain.think = AsyncMock(return_value=[
+            BotAction(type="send", content="hello"),
+            BotAction(type="next_glance", content="done"),
+        ])
+        mock_brain.sync_session = AsyncMock()
+        mock_executor.execute = AsyncMock()
+        scheduler = self._make_scheduler(
+            mock_brain, mock_store, mock_cursor, mock_executor,
+            mock_notifier, mock_mention_notifier,
+        )
+        scheduler._state = scheduler._state.__class__.THINKING  # type: ignore[attr-defined]
+        await scheduler._handle_thinking(asyncio.Event())
+        mock_executor.execute.assert_awaited_once()
+
+    # ── THINKING → advances cursor ─────────────────────────────────────
+
+    async def test_thinking_advances_cursor(
+        self,
+        mock_brain: MagicMock,
+        mock_store: AsyncMock,
+        mock_cursor: MagicMock,
+        mock_executor: AsyncMock,
+        mock_notifier: AsyncMock,
+        mock_mention_notifier: MagicMock,
+    ) -> None:
+        messages = [make_message("m1", "hi", timestamp=5555)]
+        mock_store.get_messages_after = AsyncMock(return_value=messages)
+        mock_brain.think = AsyncMock(return_value=[
+            BotAction(type="next_glance", content="done"),
+        ])
+        mock_brain.sync_session = AsyncMock()
+        scheduler = self._make_scheduler(
+            mock_brain, mock_store, mock_cursor, mock_executor,
+            mock_notifier, mock_mention_notifier,
+        )
+        scheduler._state = scheduler._state.__class__.THINKING  # type: ignore[attr-defined]
+        await scheduler._handle_thinking(asyncio.Event())
+        mock_cursor.update.assert_called_once_with(5555)
+
+    # ── THINKING → error handling ──────────────────────────────────────
+
+    async def test_thinking_store_error_goes_idle(
+        self,
+        mock_brain: MagicMock,
+        mock_store: AsyncMock,
+        mock_cursor: MagicMock,
+        mock_executor: AsyncMock,
+        mock_notifier: AsyncMock,
+        mock_mention_notifier: MagicMock,
     ) -> None:
         mock_store.get_messages_after = AsyncMock(side_effect=RuntimeError("db down"))
+        scheduler = self._make_scheduler(
+            mock_brain, mock_store, mock_cursor, mock_executor,
+            mock_notifier, mock_mention_notifier,
+        )
+        scheduler._state = scheduler._state.__class__.THINKING  # type: ignore[attr-defined]
+        await scheduler._handle_thinking(asyncio.Event())
+        assert scheduler._state.value == 1  # IDLE
 
-        scheduler = Scheduler(mock_brain, mock_store, cursor, mock_executor, 50)
-        stop = asyncio.Event()
-
-        await scheduler.tick(stop)
-
-        mock_brain.think.assert_not_awaited()
-
-    async def test_tick_handles_execution_error_gracefully(
+    async def test_thinking_brain_error_goes_idle(
         self,
         mock_brain: MagicMock,
         mock_store: AsyncMock,
+        mock_cursor: MagicMock,
         mock_executor: AsyncMock,
-        cursor: Cursor,
+        mock_notifier: AsyncMock,
+        mock_mention_notifier: MagicMock,
     ) -> None:
-        mock_store.get_messages_after = AsyncMock(
-            return_value=[make_message("m1", "test")]
+        mock_store.get_messages_after = AsyncMock(return_value=[])
+        mock_brain.think = AsyncMock(side_effect=RuntimeError("llm fail"))
+        scheduler = self._make_scheduler(
+            mock_brain, mock_store, mock_cursor, mock_executor,
+            mock_notifier, mock_mention_notifier,
         )
-        mock_brain.think = AsyncMock(
-            return_value=[BotAction(type="send", content="hi")]
-        )
-        mock_executor.execute = AsyncMock(side_effect=RuntimeError("send failed"))
+        scheduler._state = scheduler._state.__class__.THINKING  # type: ignore[attr-defined]
+        await scheduler._handle_thinking(asyncio.Event())
+        assert scheduler._state.value == 1  # IDLE
 
-        scheduler = Scheduler(mock_brain, mock_store, cursor, mock_executor, 50)
-        stop = asyncio.Event()
+    # ── WAITING → THINKING ─────────────────────────────────────────────
 
-        await scheduler.tick(stop)
-
-        assert cursor.get() == 1000
-
-    async def test_tick_stops_during_think(
+    async def test_waiting_interval_elapsed_transitions_to_thinking(
         self,
         mock_brain: MagicMock,
         mock_store: AsyncMock,
+        mock_cursor: MagicMock,
         mock_executor: AsyncMock,
-        cursor: Cursor,
+        mock_notifier: AsyncMock,
+        mock_mention_notifier: MagicMock,
     ) -> None:
-        mock_store.get_messages_after = AsyncMock(
-            return_value=[make_message("m1", "test")]
+        scheduler = self._make_scheduler(
+            mock_brain, mock_store, mock_cursor, mock_executor,
+            mock_notifier, mock_mention_notifier,
         )
-
-        async def slow_think(_messages: object) -> list[BotAction]:
-            await asyncio.sleep(10.0)
-            return []
-
-        mock_brain.think = slow_think
-
-        scheduler = Scheduler(mock_brain, mock_store, cursor, mock_executor, 50)
-        stop = asyncio.Event()
-
-        async def stop_soon() -> None:
-            await asyncio.sleep(0.05)
-            stop.set()
-
-        asyncio.create_task(stop_soon())
-
-        await scheduler.tick(stop)
-
-        mock_executor.execute.assert_not_awaited()
-        mock_brain.sync_session.assert_not_awaited()
-
-    async def test_tick_logs_silent_actions(
-        self,
-        mock_brain: MagicMock,
-        mock_store: AsyncMock,
-        mock_executor: AsyncMock,
-        cursor: Cursor,
-    ) -> None:
-        mock_store.get_messages_after = AsyncMock(
-            return_value=[make_message("m1", "test")]
-        )
-        mock_brain.think = AsyncMock(
-            return_value=[BotAction(type="silent")]
-        )
-
-        scheduler = Scheduler(mock_brain, mock_store, cursor, mock_executor, 50)
-        stop = asyncio.Event()
-
-        await scheduler.tick(stop)
-
-        mock_executor.execute.assert_not_awaited()
-
-    async def test_tick_logs_empty_actions(
-        self,
-        mock_brain: MagicMock,
-        mock_store: AsyncMock,
-        mock_executor: AsyncMock,
-        cursor: Cursor,
-    ) -> None:
-        mock_store.get_messages_after = AsyncMock(
-            return_value=[make_message("m1", "test")]
-        )
-        mock_brain.think = AsyncMock(return_value=[])
-
-        scheduler = Scheduler(mock_brain, mock_store, cursor, mock_executor, 50)
-        stop = asyncio.Event()
-
-        await scheduler.tick(stop)
-
-        mock_executor.execute.assert_not_awaited()
-
-    async def test_tick_handles_think_error_gracefully(
-        self,
-        mock_brain: MagicMock,
-        mock_store: AsyncMock,
-        mock_executor: AsyncMock,
-        cursor: Cursor,
-    ) -> None:
-        mock_store.get_messages_after = AsyncMock(
-            return_value=[make_message("m1", "test")]
-        )
-        mock_brain.think = AsyncMock(side_effect=RuntimeError("llm timeout"))
-
-        scheduler = Scheduler(mock_brain, mock_store, cursor, mock_executor, 50)
-        stop = asyncio.Event()
-
-        await scheduler.tick(stop)
-
-        mock_executor.execute.assert_not_awaited()
-        mock_brain.sync_session.assert_not_awaited()
+        scheduler._state = scheduler._state.__class__.WAITING  # type: ignore[attr-defined]
+        scheduler._next_glance_deadline = 0.0  # already past
+        await scheduler._handle_waiting(asyncio.Event())
+        assert scheduler._state.value == 2  # THINKING

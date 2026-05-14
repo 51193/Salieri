@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import logging
 import signal
 
@@ -20,8 +21,6 @@ from salieri.store.message_store import MessageStore
 
 
 def _format_ts(ts: int) -> str:
-    import datetime
-
     return datetime.datetime.fromtimestamp(ts / 1000.0).strftime("%H:%M:%S")
 
 logger: logging.Logger = logging.getLogger("salieri.smoke")
@@ -48,7 +47,6 @@ async def echo_loop(
             structured_info(logger, "echo: no messages in DB yet", round=count)
             continue
 
-        # Find last message with non-empty text
         for msg in reversed(recent):
             if msg.content_text.strip():
                 break
@@ -101,7 +99,7 @@ async def main() -> None:
     loop.add_signal_handler(signal.SIGTERM, lambda: stop.set())
 
     # ── Start concurrent tasks ────────────────────────────────────────
-    ws.start()  # non-blocking — runs in background task
+    ws.start()
 
     logger.info("warming up (fetching initial history)...")
     recent = await sink.fetch_recent(channel_id, limit=10)
@@ -114,7 +112,6 @@ async def main() -> None:
         echo_loop(store, sink, channel_id, interval=5.0, max_rounds=5, stop=stop)
     )
 
-    # Wait for echo to finish or SIGINT
     await echo_task
     logger.info("echo task finished, stopping...")
 

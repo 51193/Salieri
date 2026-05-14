@@ -1,12 +1,12 @@
 """Application entry point.
 
 Wires the full pipeline:
-  WS receiver -> DB -> Cursor ->
-  AlarmClock -> Scheduler -> Brain -> MemoryBridge -> BotAction -> Satori send
+  WS receiver -> Observer -> DB
+  AlarmNotifier + MentionNotifier -> CombinedNotifier -> Scheduler
+  Scheduler -> Brain -> MemoryBridge -> BotAction -> Satori send
 
-The AlarmClock produces ticks at configurable random intervals.
-The Scheduler decides what to do on each tick (currently: always consult).
-All blocking operations (think, sync) are interruptible via Ctrl+C.
+The Scheduler runs a state machine: IDLE (wait for notification)
+→ THINKING (consult LLM) → WAITING (next_glance interval) → ...
 
 Usage:
   salieri            Start the evocation gateway
@@ -30,9 +30,9 @@ from salieri.adapters.satori.client import SatoriClient
 from salieri.adapters.satori.ws_client import SatoriWsClient
 from salieri.config import Settings
 from salieri.core.actions import ActionExecutor
-from salieri.core.alarm import AlarmClock
 from salieri.core.brain import Brain
 from salieri.core.cursor import Cursor
+from salieri.core.notifier import AlarmNotifier, CombinedNotifier, MentionNotifier
 from salieri.core.observer import Observer
 from salieri.core.prompt import PromptBuilder
 from salieri.core.scheduler import Scheduler
@@ -41,7 +41,6 @@ from salieri.store.message_store import MessageStore
 
 logger: logging.Logger = logging.getLogger("salieri")
 
-# Target QQ group channel (hardcoded; future: IChannelSelector strategy)
 _CHANNEL_ID: str = "861839927"
 
 
@@ -51,6 +50,23 @@ async def _init_db() -> None:
     store = MessageStore(settings.db_path)
     await store.initialize()
     logger.info("database initialized: %s", settings.db_path)
+
+
+def _build_glance_tiers(settings: Settings) -> dict[str, tuple[float, float]]:
+    return {
+        "fast": (
+            float(settings.next_glance_fast_min),
+            float(settings.next_glance_fast_max),
+        ),
+        "middle": (
+            float(settings.next_glance_middle_min),
+            float(settings.next_glance_middle_max),
+        ),
+        "long": (
+            float(settings.next_glance_long_min),
+            float(settings.next_glance_long_max),
+        ),
+    }
 
 
 async def run() -> None:
@@ -70,7 +86,14 @@ async def run() -> None:
         raise SystemExit(1)
 
     store: MessageStore = MessageStore(settings.db_path)
-    observer: Observer = Observer(store, settings.max_stored_messages)
+    mention_notifier: MentionNotifier = MentionNotifier()
+
+    observer: Observer = Observer(
+        store,
+        settings.max_stored_messages,
+        on_mention=mention_notifier.notify,
+        bot_user_id=settings.satori_bot_user_id,
+    )
 
     satori: SatoriClient = SatoriClient(settings, store=store)
 
@@ -89,17 +112,24 @@ async def run() -> None:
     )
     executor: ActionExecutor = ActionExecutor(satori, _CHANNEL_ID)
 
-    # ── Alarm + Scheduler ──
-    alarm: AlarmClock = AlarmClock(
+    # ── Notifiers + Scheduler ──
+    alarm_notifier: AlarmNotifier = AlarmNotifier(
         float(settings.alarm_min_interval),
         float(settings.alarm_max_interval),
     )
+    combined_notifier: CombinedNotifier = CombinedNotifier(
+        alarm_notifier, mention_notifier
+    )
+    glance_tiers = _build_glance_tiers(settings)
     scheduler: Scheduler = Scheduler(
         brain=brain,
         store=store,
         cursor=cursor,
         executor=executor,
+        notifier=combined_notifier,
+        mention_notifier=mention_notifier,
         context_window_size=settings.context_window_size,
+        glance_tiers=glance_tiers,
     )
 
     # ── WebSocket ──
@@ -125,7 +155,7 @@ async def run() -> None:
     ws.start()
     brain.start_watchdog()
     logger.info(
-        "salieri ready — alarm every %.0f–%.0fs (Ctrl+C to stop)",
+        "salieri ready — idle alarm %.0f–%.0fs (Ctrl+C to stop)",
         float(settings.alarm_min_interval),
         float(settings.alarm_max_interval),
     )
@@ -135,10 +165,7 @@ async def run() -> None:
     loop.add_signal_handler(signal.SIGINT, lambda: stop.set())
     loop.add_signal_handler(signal.SIGTERM, lambda: stop.set())
 
-    while not stop.is_set():
-        if await alarm.wait_tick(stop):
-            break
-        await scheduler.tick(stop)
+    await scheduler.run(stop)
 
     logger.info("shutting down...")
     await brain.stop_watchdog()

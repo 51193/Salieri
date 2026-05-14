@@ -1,30 +1,44 @@
 """Observer — receives DomainMessage events and persists them.
 
 This is a behavior class: created immutable, delegates persistence to IMessageStore.
+Optionally invokes a callback when the bot is @mentioned.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from typing import TYPE_CHECKING
 
-from salieri.core.message import DomainMessage
-from salieri.core.ports import IMessageStore
 from salieri.logging import structured_debug
 
 logger: logging.Logger = logging.getLogger(__name__)
 
 __all__ = ["Observer"]
 
+if TYPE_CHECKING:
+    from salieri.adapters.satori.elements import At
+    from salieri.core.message import DomainMessage
+    from salieri.core.ports import IMessageStore
+
 
 class Observer:
     """Observes incoming messages and persists them."""
 
-    def __init__(self, store: IMessageStore, max_stored: int) -> None:
+    def __init__(
+        self,
+        store: IMessageStore,
+        max_stored: int,
+        *,
+        on_mention: Callable[[], None] | None = None,
+        bot_user_id: str = "",
+    ) -> None:
         self._store: IMessageStore = store
         self._max_stored: int = max_stored
+        self._on_mention: Callable[[], None] | None = on_mention
+        self._bot_user_id: str = bot_user_id
 
     async def on_message(self, msg: DomainMessage) -> None:
-        """Called when a message is received. Persists and prunes."""
         await self._store.save(msg)
 
         structured_debug(
@@ -38,3 +52,16 @@ class Observer:
         pruned: int = await self._store.prune(self._max_stored)
         if pruned > 0:
             structured_debug(logger, "pruned old messages", count=pruned)
+
+        if self._on_mention is not None and self._is_mentioned(msg):
+            self._on_mention()
+
+    def _is_mentioned(self, msg: DomainMessage) -> bool:
+        for el in msg.elements:
+            if el.tag == "at":
+                at_el: At = el  # type: ignore[assignment]
+                if at_el.type == "all":
+                    return True
+                if self._bot_user_id and at_el.id == self._bot_user_id:
+                    return True
+        return False

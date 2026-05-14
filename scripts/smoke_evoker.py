@@ -1,14 +1,14 @@
-"""E2E smoke test: AlarmClock + Scheduler with fake Brain and fake Sink.
+"""E2E smoke test: Notifier + Scheduler with fake Brain and fake Sink.
 
 Walks through the real system link:
-  AlarmClock (real) → Scheduler (real) → Brain (real) →
+  Notifier → Scheduler (state machine) → Brain (fake) →
   ActionExecutor (real) → MessageStore (:memory:, real)
 
 Only the two edge adapters are replaced:
   - FakeEchoBrain instead of BridgeClient
   - FakeSink instead of SatoriClient
 
-Runs for a fixed number of ticks, then verifies messages were sent.
+Runs for a fixed number of consultations, then verifies messages were sent.
 No external services (Satori, MemoryBridge) needed.
 """
 
@@ -24,10 +24,10 @@ from unittest.mock import MagicMock
 
 from salieri.core.action import BotAction
 from salieri.core.actions import ActionExecutor
-from salieri.core.alarm import AlarmClock
 from salieri.core.brain import Brain
 from salieri.core.cursor import Cursor
 from salieri.core.message import DomainMessage
+from salieri.core.notifier import AlarmNotifier, CombinedNotifier, MentionNotifier
 from salieri.core.ports import IBrain, IMessageSink, IPromptBuilder
 from salieri.core.scheduler import Scheduler
 from salieri.logging import configure_logging, structured_info
@@ -35,7 +35,7 @@ from salieri.store.message_store import MessageStore
 
 logger: logging.Logger = logging.getLogger("salieri.smoke")
 
-_MAX_TICKS: int = 3
+_MAX_CONSULTATIONS: int = 3
 _ALARM_INTERVAL: float = 0.3
 _CHANNEL_ID: str = "test-channel"
 
@@ -48,13 +48,19 @@ class FakeEchoBrain(IBrain):
     ) -> list[BotAction]:
         lines = [line for line in user_context.strip().split("\n") if line.strip()]
         if not lines:
-            structured_info(logger, "fake brain: empty context, silent")
-            return [BotAction(type="silent")]
+            structured_info(logger, "fake brain: empty context")
+            return [BotAction(type="next_glance", content="done")]
 
         last = lines[-1]
         echo = f"[echo] {last[:80]}"
         structured_info(logger, "fake brain: echoing", text=echo)
-        return [BotAction(type="send", content=echo)]
+        return [
+            BotAction(type="send", content=echo),
+            BotAction(type="next_glance", content="fast"),
+        ]
+
+    async def get_session(self) -> dict[str, object]:
+        return {}
 
 
 class FakePromptBuilder(IPromptBuilder):
@@ -122,14 +128,18 @@ async def main() -> None:
         get_latest_snapshot=lambda: None,
         save_snapshot=lambda _json, _sha: True,
     )
+    mention_notifier = MentionNotifier()
+    alarm_notifier = AlarmNotifier(_ALARM_INTERVAL, _ALARM_INTERVAL)
+    combined_notifier = CombinedNotifier(alarm_notifier, mention_notifier)
     scheduler = Scheduler(
         brain=brain,
         store=store,
         cursor=cursor,
         executor=executor,
+        notifier=combined_notifier,
+        mention_notifier=mention_notifier,
         context_window_size=10,
     )
-    alarm = AlarmClock(_ALARM_INTERVAL, _ALARM_INTERVAL)
 
     # ── Seed messages ──────────────────────────────────────────────────
     seed = [
@@ -155,25 +165,26 @@ async def main() -> None:
     loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGINT, lambda: stop.set())
 
-    # ── Run ────────────────────────────────────────────────────────────
-    tick_count: int = 0
-    logger.info(
-        "starting smoke test: %d ticks, %.1fs interval",
-        _MAX_TICKS,
-        _ALARM_INTERVAL,
-    )
+    # ── Run: limited by a stop timer (not consultation count; state machine
+    #    handles its own loops) ──────────────────────────────────────────
+    logger.info("starting smoke test (%.1fs alarm)", _ALARM_INTERVAL)
 
-    while tick_count < _MAX_TICKS and not stop.is_set():
-        if await alarm.wait_tick(stop):
-            break
-        await scheduler.tick(stop)
-        tick_count += 1
-        logger.info("tick %d/%d completed", tick_count, _MAX_TICKS)
+    async def stop_after(seconds: float) -> None:
+        await asyncio.sleep(seconds)
+        if not stop.is_set():
+            logger.info("smoke: time limit reached, stopping")
+            stop.set()
+
+    stop_task = asyncio.create_task(stop_after(_ALARM_INTERVAL * _MAX_CONSULTATIONS * 2))
+    await scheduler.run(stop)
+
+    try:
+        await stop_task
+    except asyncio.CancelledError:
+        pass
 
     # ── Verify ────────────────────────────────────────────────────────
-    logger.info("smoke test done — ticks: %d, messages sent: %d", tick_count, len(fake_sink.sent))
-
-    assert tick_count == _MAX_TICKS, f"expected {_MAX_TICKS} ticks, got {tick_count}"
+    logger.info("smoke test done — messages sent: %d", len(fake_sink.sent))
     assert len(fake_sink.sent) >= 1, (
         f"expected at least 1 sent message, got {len(fake_sink.sent)}"
     )

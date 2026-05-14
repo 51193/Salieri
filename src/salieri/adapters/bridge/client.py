@@ -23,7 +23,7 @@ logger: logging.Logger = logging.getLogger(__name__)
 
 __all__ = ["BridgeClient"]
 
-_VALID_ACTION_TYPES: set[str] = {"send", "reply", "silent"}
+_VALID_ACTION_TYPES: set[str] = {"send", "reply", "next_glance"}
 
 
 class BridgeClient(IBrain):

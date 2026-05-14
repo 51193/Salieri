@@ -28,9 +28,17 @@ class Settings(BaseSettings):
     agent_id: str = "salieri-bot"
     agent_session_id: str = "default"
 
-    # ── Alarm (seconds) ──
-    alarm_min_interval: int = 10
-    alarm_max_interval: int = 10
+    # ── Alarm (seconds, idle/wake) ──
+    alarm_min_interval: int = 1800
+    alarm_max_interval: int = 10800
+
+    # ── Next glance tiers (seconds) ──
+    next_glance_fast_min: int = 5
+    next_glance_fast_max: int = 10
+    next_glance_middle_min: int = 30
+    next_glance_middle_max: int = 60
+    next_glance_long_min: int = 60
+    next_glance_long_max: int = 120
 
     # ── Context ──
     context_window_size: int = 50

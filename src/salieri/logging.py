@@ -2,6 +2,8 @@
 
 import logging
 
+__all__ = ["configure_logging", "structured_debug", "structured_info"]
+
 _LOG_FORMAT: str = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 
 

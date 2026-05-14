@@ -8,3 +8,5 @@ except PackageNotFoundError:
     __version__ = "dev"
 except Exception:
     __version__ = "dev"
+
+__all__ = ["__version__"]

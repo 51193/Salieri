@@ -9,6 +9,35 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+__all__ = [
+    "At",
+    "Audio",
+    "Author",
+    "Bold",
+    "Button",
+    "Code",
+    "Element",
+    "Emoji",
+    "File",
+    "Image",
+    "Italic",
+    "LineBreak",
+    "Link",
+    "Message",
+    "Paragraph",
+    "Quote",
+    "Sharp",
+    "Spoiler",
+    "Strikethrough",
+    "Subscript",
+    "Superscript",
+    "Text",
+    "Underline",
+    "Video",
+    "is_void",
+    "resolve_tag",
+]
+
 
 class Element:
     """Base for all message elements."""

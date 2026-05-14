@@ -8,7 +8,7 @@ import pytest
 
 from salieri.adapters.bridge.client import BridgeClient
 from salieri.core.action import BotAction
-from salieri.core.brain import Brain, _actions_to_text
+from salieri.core.brain import Brain
 from salieri.core.message import DomainMessage
 
 
@@ -99,16 +99,6 @@ class TestJsonlParsing:
         actions = BridgeClient._parse_jsonl(content)
         assert len(actions) == 1
         assert actions[0].target_id == "m9"
-
-
-class TestActionsToText:
-    def test_roundtrip(self) -> None:
-        actions = [BotAction(type="send", content="hello")]
-        text = _actions_to_text(actions)
-        parsed = BridgeClient._parse_jsonl(text)
-        assert len(parsed) == 1
-        assert parsed[0].type == "send"
-        assert parsed[0].content == "hello"
 
 
 class TestBrain:

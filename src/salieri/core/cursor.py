@@ -16,6 +16,8 @@ from pathlib import Path
 
 logger: logging.Logger = logging.getLogger(__name__)
 
+__all__ = ["Cursor"]
+
 
 class Cursor:
     """Tracks which QQ messages (by timestamp) have been sent to MemoryBridge."""

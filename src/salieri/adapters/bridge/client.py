@@ -21,6 +21,8 @@ from salieri.logging import structured_info
 
 logger: logging.Logger = logging.getLogger(__name__)
 
+__all__ = ["BridgeClient"]
+
 _VALID_ACTION_TYPES: set[str] = {"send", "reply", "silent"}
 
 

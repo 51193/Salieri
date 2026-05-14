@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from salieri.adapters.satori.elements import Element
 
+__all__ = ["DomainMessage"]
+
 
 @dataclass
 class DomainMessage:

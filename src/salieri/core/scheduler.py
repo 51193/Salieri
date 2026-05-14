@@ -26,6 +26,8 @@ if TYPE_CHECKING:
 
 logger: logging.Logger = logging.getLogger(__name__)
 
+__all__ = ["Scheduler"]
+
 # MemoryBridge defers session_store.append() to a FastAPI BackgroundTask
 # that runs AFTER the HTTP response for POST /v1/chat/completions is sent.
 # Without this delay, Salieri would call GET /v1/sessions/... before the
@@ -73,7 +75,7 @@ class Scheduler:
         # ── Consult LLM (interruptible) ──
         think_task = asyncio.create_task(self._brain.think(messages))
         stop_task = asyncio.create_task(stop.wait())
-        done, pending = await asyncio.wait(
+        done, _ = await asyncio.wait(
             [think_task, stop_task], return_when=asyncio.FIRST_COMPLETED
         )
         if stop_task in done:
@@ -113,7 +115,7 @@ class Scheduler:
         # ── Sync session snapshot (interruptible) ──
         sync_task = asyncio.create_task(self._brain.sync_session())
         stop_task = asyncio.create_task(stop.wait())
-        done, pending = await asyncio.wait(
+        done, _ = await asyncio.wait(
             [sync_task, stop_task], return_when=asyncio.FIRST_COMPLETED
         )
         if stop_task in done:

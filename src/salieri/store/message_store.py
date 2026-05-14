@@ -14,6 +14,8 @@ import aiosqlite
 from salieri.core.message import DomainMessage
 from salieri.core.ports import IMessageStore
 
+__all__ = ["MessageStore"]
+
 _CREATE_MESSAGES_SQL: str = """
 CREATE TABLE IF NOT EXISTS messages (
     message_id   TEXT PRIMARY KEY,

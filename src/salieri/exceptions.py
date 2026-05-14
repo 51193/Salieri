@@ -2,6 +2,18 @@
 
 from __future__ import annotations
 
+__all__ = [
+    "ActionError",
+    "BridgeAPIError",
+    "BridgeProviderError",
+    "ConfigError",
+    "ParseError",
+    "SalieriError",
+    "SatoriAPIError",
+    "SatoriAuthError",
+    "SessionExpiredError",
+]
+
 
 class SalieriError(Exception):
     """Base exception for all Salieri errors."""

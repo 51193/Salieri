@@ -11,11 +11,7 @@ from salieri.adapters.satori.elements import (
     Quote,
     Text,
 )
-from salieri.adapters.satori.serializer import (
-    from_plain_text,
-    serialize,
-    to_plain_text,
-)
+from salieri.adapters.satori.serializer import serialize, to_plain_text
 
 
 class TestSerializeBasic:
@@ -154,12 +150,3 @@ class TestRoundTrip:
         assert regenerated == original
 
 
-class TestFromPlainText:
-    def test_basic(self) -> None:
-        result = from_plain_text("hello")
-        assert len(result) == 1
-        assert isinstance(result[0], Text)
-        assert result[0].text == "hello"
-
-    def test_empty(self) -> None:
-        assert from_plain_text("") == []

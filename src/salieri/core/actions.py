@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import html
 import logging
 
-from salieri.adapters.satori.elements import Text
-from salieri.adapters.satori.serializer import serialize as serialize_elements
 from salieri.core.action import BotAction
 from salieri.core.ports import IMessageSink
 from salieri.logging import structured_info
 
 logger: logging.Logger = logging.getLogger(__name__)
+
+__all__ = ["ActionExecutor"]
 
 
 class ActionExecutor:
@@ -33,7 +34,7 @@ class ActionExecutor:
         if action.type == "reply" and action.target_id:
             referrer = {"message_id": action.target_id}
 
-        content: str = serialize_elements([Text(text=action.content)])
+        content: str = html.escape(action.content)
         msg = await self._sink.send(self._channel_id, content, referrer)
         structured_info(
             logger,

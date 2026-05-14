@@ -13,6 +13,8 @@ from salieri.logging import structured_debug
 
 logger: logging.Logger = logging.getLogger(__name__)
 
+__all__ = ["Observer"]
+
 
 class Observer:
     """Observes incoming messages and persists them."""

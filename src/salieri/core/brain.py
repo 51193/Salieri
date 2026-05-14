@@ -10,20 +10,22 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Awaitable, Callable
 
-from salieri.adapters.bridge.session import SessionManager
 from salieri.core.action import BotAction
 from salieri.core.message import DomainMessage
-from salieri.core.ports import IBrain, IPromptBuilder
+from salieri.core.ports import (
+    GetLatestSnapshot,
+    IBrain,
+    IPromptBuilder,
+    ISessionManager,
+    SaveSnapshot,
+)
 from salieri.exceptions import BridgeAPIError
 from salieri.logging import structured_info
 
 logger: logging.Logger = logging.getLogger(__name__)
 
-SnapshotList = list[dict[str, str]] | None
-GetLatestSnapshot = Callable[[], Awaitable[SnapshotList]]
-SaveSnapshot = Callable[[str, str], Awaitable[bool]]
+__all__ = ["Brain"]
 
 
 class Brain:
@@ -37,14 +39,14 @@ class Brain:
         self,
         bridge: IBrain,
         prompt_builder: IPromptBuilder,
-        session_manager: SessionManager,
+        session_manager: ISessionManager,
         get_latest_snapshot: GetLatestSnapshot,
         save_snapshot: SaveSnapshot,
         watchdog_interval: int = 300,
     ) -> None:
         self._bridge: IBrain = bridge
         self._prompt_builder: IPromptBuilder = prompt_builder
-        self._session_mgr: SessionManager = session_manager
+        self._session_mgr: ISessionManager = session_manager
         self._get_latest_snapshot: GetLatestSnapshot = get_latest_snapshot
         self._save_snapshot: SaveSnapshot = save_snapshot
         self._watchdog_interval: int = watchdog_interval
@@ -93,19 +95,13 @@ class Brain:
         This is the canonical persistence path for session exchanges.
         MemoryBridge is the source of truth; Salieri mirrors via snapshots.
         """
-        from salieri.adapters.bridge.client import BridgeClient
-
-        if not isinstance(self._bridge, BridgeClient):
-            return
-
-        bridge: BridgeClient = self._bridge
         try:
-            data = await bridge.get_session()
+            data: dict[str, object] = await self._bridge.get_session()
         except Exception as e:
             logger.warning("sync_session: %s", e)
             return
 
-        messages: list[dict[str, object]] = data.get("messages", [])
+        messages: list[dict[str, object]] = data.get("messages", [])  # type: ignore[assignment]
         if not messages:
             return
 
@@ -152,18 +148,4 @@ class Brain:
                 await self.sync_session()
 
 
-def _actions_to_text(actions: list[BotAction]) -> str:
-    """Serialize BotAction list to a text representation."""
-    parts: list[str] = []
-    for a in actions:
-        parts.append(
-            json.dumps(
-                {
-                    "type": a.type,
-                    "content": a.content,
-                    "target_id": a.target_id,
-                },
-                ensure_ascii=False,
-            )
-        )
-    return "\n".join(parts)
+

@@ -6,11 +6,14 @@ into a context string for the LLM.
 
 from __future__ import annotations
 
+import datetime
 from pathlib import Path
 
 from salieri.core.message import DomainMessage
 from salieri.core.ports import IPromptBuilder
 from salieri.exceptions import ConfigError
+
+__all__ = ["PromptBuilder"]
 
 
 class PromptBuilder(IPromptBuilder):
@@ -72,7 +75,5 @@ class PromptBuilder(IPromptBuilder):
 
 def _format_timestamp(ts: int) -> str:
     """Format a Unix millisecond timestamp as HH:MM."""
-    import datetime
-
     dt: datetime.datetime = datetime.datetime.fromtimestamp(ts / 1000.0)
     return dt.strftime("%H:%M")

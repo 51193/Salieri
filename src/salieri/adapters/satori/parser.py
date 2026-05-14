@@ -26,6 +26,8 @@ from salieri.adapters.satori.elements import (
 if TYPE_CHECKING:
     from salieri.adapters.satori.elements import Element
 
+__all__ = ["parse"]
+
 # Match complete tags including attributes: <tag...> or </tag> or <tag.../>
 _TAG_RE: re.Pattern[str] = re.compile(
     r"(<!--[\s\S]*?-->) | (<\/?[a-zA-Z][\w-]*(?:[^>]*?)\/?>)", re.VERBOSE

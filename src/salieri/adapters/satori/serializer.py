@@ -13,6 +13,8 @@ if TYPE_CHECKING:
 
 from salieri.adapters.satori.elements import Text
 
+__all__ = ["serialize", "to_plain_text"]
+
 
 def serialize(elements: list[Element]) -> str:
     """Serialize a list of elements into a Satori element string."""
@@ -109,8 +111,4 @@ def _extract_text(elements: list[Element], parts: list[str]) -> None:
                 _extract_text(children, parts)
 
 
-def from_plain_text(text: str) -> list[Element]:
-    """Wrap plain text in a list of Element objects."""
-    if not text:
-        return []
-    return [Text(text=text)]
+

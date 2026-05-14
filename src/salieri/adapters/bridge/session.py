@@ -10,17 +10,20 @@ import logging
 from collections.abc import Awaitable, Callable
 
 from salieri.adapters.bridge.client import BridgeClient
+from salieri.core.ports import ISessionManager
 from salieri.exceptions import SessionExpiredError
 from salieri.logging import structured_info
 
 logger: logging.Logger = logging.getLogger(__name__)
+
+__all__ = ["SessionManager"]
 
 SnapshotList = list[dict[str, str]]
 GetLatestSnapshot = Callable[[], Awaitable[SnapshotList | None]]
 SaveSnapshot = Callable[[str, str], Awaitable[bool]]
 
 
-class SessionManager:
+class SessionManager(ISessionManager):
     """Manages the MemoryBridge session lifecycle.
 
     Encapsulates: create, detect expiry, reconstruct from local snapshots.

@@ -7,13 +7,11 @@ On successful send, self-persists the sent message via an optional IMessageStore
 from __future__ import annotations
 
 import logging
-import time
 from typing import Any
 
 import httpx
 
-from salieri.adapters.satori.parser import parse as parse_elements
-from salieri.adapters.satori.serializer import to_plain_text
+from salieri.adapters.satori.domain import build_domain_message
 from salieri.config import Settings
 from salieri.core.message import DomainMessage
 from salieri.core.ports import IMessageSink, IMessageSource, IMessageStore
@@ -21,6 +19,8 @@ from salieri.exceptions import SatoriAPIError
 from salieri.logging import structured_debug
 
 logger: logging.Logger = logging.getLogger(__name__)
+
+__all__ = ["SatoriClient"]
 
 
 class SatoriClient(IMessageSource, IMessageSink):
@@ -74,7 +74,7 @@ class SatoriClient(IMessageSource, IMessageSink):
         if not data:
             raise SatoriAPIError("message.create returned empty response")
 
-        msg = _parse_satori_message(data[0])
+        msg = build_domain_message(data[0])
         structured_debug(
             logger,
             "message sent",
@@ -118,7 +118,7 @@ class SatoriClient(IMessageSource, IMessageSink):
         msgs: list[dict[str, Any]] = (
             list(raw_data) if isinstance(raw_data, list) else []
         )
-        return [_parse_satori_message(m) for m in msgs]
+        return [build_domain_message(m) for m in msgs]
 
     # ── Helpers ───────────────────────────────────────────────────────
 
@@ -131,50 +131,3 @@ class SatoriClient(IMessageSource, IMessageSink):
         if self._token:
             h["Authorization"] = f"Bearer {self._token}"
         return h
-
-
-def _parse_satori_message(data: dict[str, Any]) -> DomainMessage:
-    """Parse a Satori Message resource into a DomainMessage."""
-    message_id: str = str(data.get("id", ""))
-    content_raw: str = str(data.get("content", ""))
-    timestamp_raw: object = data.get("created_at")
-    timestamp: int = (
-        int(float(str(timestamp_raw))) if timestamp_raw is not None else int(time.time() * 1000)
-    )
-
-    user_data: object = data.get("user")
-    user_id: str = ""
-    user_name: str = "unknown"
-    if isinstance(user_data, dict):
-        user_id = str(user_data.get("id", ""))
-        nick: object = user_data.get("nick")
-        name: object = user_data.get("name")
-        if nick and str(nick):
-            user_name = str(nick)
-        elif name and str(name):
-            user_name = str(name)
-
-    channel_data: object = data.get("channel")
-    channel_id: str = ""
-    if isinstance(channel_data, dict):
-        channel_id = str(channel_data.get("id", ""))
-
-    guild_data: object = data.get("guild")
-    guild_id: str | None = None
-    if isinstance(guild_data, dict):
-        guild_id = str(guild_data.get("id", ""))
-
-    elements = parse_elements(content_raw)
-    content_text: str = to_plain_text(elements)
-
-    return DomainMessage(
-        message_id=message_id,
-        channel_id=channel_id,
-        guild_id=guild_id,
-        user_id=user_id,
-        user_display_name=user_name,
-        content_raw=content_raw,
-        content_text=content_text,
-        elements=elements,
-        timestamp=timestamp,
-    )

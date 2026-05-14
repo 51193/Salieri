@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import random
 
+__all__ = ["AlarmClock"]
+
 
 class AlarmClock:
     """Random-interval tick producer.

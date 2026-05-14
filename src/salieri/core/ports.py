@@ -7,9 +7,25 @@ The core depends only on these ABCs — never on concrete implementations.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable
 
 from salieri.core.action import BotAction
 from salieri.core.message import DomainMessage
+
+__all__ = [
+    "GetLatestSnapshot",
+    "IBrain",
+    "IMessageSink",
+    "IMessageSource",
+    "IMessageStore",
+    "IPromptBuilder",
+    "ISessionManager",
+    "SaveSnapshot",
+]
+
+SnapshotList = list[dict[str, str]] | None
+GetLatestSnapshot = Callable[[], Awaitable[SnapshotList]]
+SaveSnapshot = Callable[[str, str], Awaitable[bool]]
 
 
 class IMessageStore(ABC):
@@ -70,6 +86,11 @@ class IBrain(ABC):
     ) -> list[BotAction]:
         raise NotImplementedError
 
+    @abstractmethod
+    async def get_session(self) -> dict[str, object]:
+        """Fetch the full MemoryBridge session (exchange list)."""
+        raise NotImplementedError
+
 
 class IPromptBuilder(ABC):
     """Build system prompt and user context from domain messages."""
@@ -79,5 +100,23 @@ class IPromptBuilder(ABC):
         self, context: list[DomainMessage]
     ) -> tuple[str, str]:
         """Returns (system_prompt, user_context)."""
+        raise NotImplementedError
+
+
+class ISessionManager(ABC):
+    """Manage MemoryBridge session lifecycle.
+
+    Called by Brain to handle session errors during LLM consultation.
+    Implemented by the bridge adapter layer.
+    """
+
+    @abstractmethod
+    async def handle_consult_error(
+        self,
+        error: Exception,
+        get_latest_snapshot: GetLatestSnapshot,
+        save_snapshot: SaveSnapshot,
+    ) -> None:
+        """Handle a consult error. Reconstructs session if expired, else re-raises."""
         raise NotImplementedError
 

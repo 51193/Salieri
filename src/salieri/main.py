@@ -19,6 +19,7 @@ import asyncio
 import logging
 import signal
 import sys
+from pathlib import Path
 
 from salieri import __version__
 from salieri.adapters.bridge.client import BridgeClient
@@ -52,6 +53,7 @@ async def _stopable_sleep(stop: asyncio.Event, seconds: float) -> bool:
 
 async def _init_db() -> None:
     settings = Settings()
+    logger.info("cwd: %s", Path.cwd())
     store = MessageStore(settings.db_path)
     await store.initialize()
     logger.info("database initialized: %s", settings.db_path)
@@ -62,6 +64,16 @@ async def run() -> None:
     cursor: Cursor = Cursor()
 
     logger.info("salieri v%s starting", __version__)
+    logger.info("cwd: %s", Path.cwd())
+
+    if not Path(".env").is_file():
+        logger.warning(".env not found in %s — using defaults/env", Path.cwd())
+
+    db_path = Path(settings.db_path)
+    if not db_path.is_file():
+        logger.error("database not found: %s", db_path)
+        logger.error("run 'salieri --init' first to create the database")
+        raise SystemExit(1)
 
     store: MessageStore = MessageStore(settings.db_path)
     observer: Observer = Observer(store, settings.max_stored_messages)

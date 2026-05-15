@@ -107,32 +107,7 @@ class TestPrune:
         assert removed == 0
 
 
-class TestSessionSnapshots:
-    async def test_save_and_get_snapshot(self, store: MessageStore) -> None:
-        await store.save_snapshot(
-            '[{"role":"user","content":"hello"},{"role":"assistant","content":"hi"}]',
-            "abc123",
-        )
-        snapshot = await store.get_latest_snapshot()
-        assert snapshot is not None
-        assert len(snapshot) == 2
-        assert snapshot[0] == {"role": "user", "content": "hello"}
-        assert snapshot[1] == {"role": "assistant", "content": "hi"}
-
-    async def test_duplicate_sha_ignored(self, store: MessageStore) -> None:
-        saved = await store.save_snapshot(
-            '[{"role":"user","content":"x"}]', "dup_sha"
-        )
-        assert saved is True
-        saved = await store.save_snapshot(
-            '[{"role":"user","content":"x"}]', "dup_sha"
-        )
-        assert saved is False
-
-    async def test_empty_snapshot(self, store: MessageStore) -> None:
-        snapshot = await store.get_latest_snapshot()
-        assert snapshot is None
-
+class TestGetMessagesAfter:
     async def test_get_messages_after_cursor(self, store: MessageStore) -> None:
         await store.save(make_msg("a", content_text="first", timestamp=1))
         await store.save(make_msg("b", content_text="second", timestamp=2))

@@ -1,7 +1,6 @@
 """Adapters — Satori protocol and MemoryBridge clients."""
 
 from salieri.adapters.bridge.client import BridgeClient
-from salieri.adapters.bridge.session import SessionManager
 from salieri.adapters.satori.client import SatoriClient
 from salieri.adapters.satori.domain import build_domain_message
 from salieri.adapters.satori.parser import parse
@@ -56,7 +55,6 @@ __all__ = [
     "Quote",
     "SatoriClient",
     "SatoriWsClient",
-    "SessionManager",
     "Sharp",
     "Spoiler",
     "Strikethrough",

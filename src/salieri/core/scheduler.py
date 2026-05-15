@@ -42,9 +42,6 @@ logger: logging.Logger = logging.getLogger(__name__)
 
 __all__ = ["Scheduler"]
 
-_SESSION_SYNC_DELAY: float = 1.0
-
-
 class _State(Enum):
     IDLE = auto()
     THINKING = auto()
@@ -132,9 +129,6 @@ class Scheduler:
         if messages:
             self._cursor.update(messages[-1].timestamp)
 
-        if await self._sync_session(stop):
-            return
-
         self._transition_by_glance(actions, sent_count, reply_count)
 
     async def _fetch_context(self) -> list[DomainMessage] | None:
@@ -186,20 +180,6 @@ class Scheduler:
                 except Exception:
                     logger.exception("action execution failed")
         return sent_count, reply_count
-
-    async def _sync_session(self, stop: asyncio.Event) -> bool:
-        await asyncio.sleep(_SESSION_SYNC_DELAY)
-        if stop.is_set():
-            return True
-        sync_task = asyncio.create_task(self._brain.sync_session())
-        stop_task = asyncio.create_task(stop.wait())
-        done, _ = await asyncio.wait(
-            [sync_task, stop_task], return_when=asyncio.FIRST_COMPLETED
-        )
-        if stop_task in done:
-            sync_task.cancel()
-            return True
-        return False
 
     def _transition_by_glance(
         self, actions: list[BotAction], sent_count: int, reply_count: int

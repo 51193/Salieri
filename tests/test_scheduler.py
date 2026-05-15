@@ -165,7 +165,6 @@ class TestSchedulerTransitions:
         mock_brain.think = AsyncMock(return_value=[
             BotAction(type="next_glance", content="done"),
         ])
-        mock_brain.sync_session = AsyncMock()
         scheduler = self._make_scheduler(
             mock_brain, mock_store, mock_cursor, mock_executor,
             mock_notifier, mock_mention_notifier,
@@ -189,7 +188,6 @@ class TestSchedulerTransitions:
         mock_brain.think = AsyncMock(return_value=[
             BotAction(type="next_glance", content="fast"),
         ])
-        mock_brain.sync_session = AsyncMock()
         scheduler = self._make_scheduler(
             mock_brain, mock_store, mock_cursor, mock_executor,
             mock_notifier, mock_mention_notifier,
@@ -214,7 +212,6 @@ class TestSchedulerTransitions:
             BotAction(type="send", content="hello"),
             BotAction(type="next_glance", content="done"),
         ])
-        mock_brain.sync_session = AsyncMock()
         mock_executor.execute = AsyncMock()
         scheduler = self._make_scheduler(
             mock_brain, mock_store, mock_cursor, mock_executor,
@@ -240,7 +237,6 @@ class TestSchedulerTransitions:
         mock_brain.think = AsyncMock(return_value=[
             BotAction(type="next_glance", content="done"),
         ])
-        mock_brain.sync_session = AsyncMock()
         scheduler = self._make_scheduler(
             mock_brain, mock_store, mock_cursor, mock_executor,
             mock_notifier, mock_mention_notifier,

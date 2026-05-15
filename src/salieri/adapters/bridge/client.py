@@ -7,7 +7,6 @@ Handles communication with the MemoryBridge API:
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any
 
@@ -16,7 +15,7 @@ import httpx
 from salieri.config import Settings
 from salieri.core.action import BotAction
 from salieri.core.ports import IBrain
-from salieri.exceptions import BridgeAPIError, SessionExpiredError
+from salieri.exceptions import BridgeAPIError, SessionNotFoundError
 from salieri.logging import structured_info
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -45,16 +44,12 @@ class BridgeClient(IBrain):
 
     # ── Session management ────────────────────────────────────────────
 
-    async def create_session(
-        self, initial_messages: list[dict[str, str]] | None = None
-    ) -> None:
+    async def create_session(self) -> None:
         """Create a new MemoryBridge session."""
         body: dict[str, object] = {
             "agent_id": self._agent_id,
             "agent_session_id": self._session_id,
         }
-        if initial_messages:
-            body["initial_messages"] = initial_messages
 
         async with httpx.AsyncClient() as client:
             response: httpx.Response = await client.post(
@@ -79,27 +74,6 @@ class BridgeClient(IBrain):
             agent_id=self._agent_id,
             session_id=self._session_id,
         )
-
-    async def get_session(self) -> dict[str, Any]:
-        """Fetch the current MemoryBridge session (full exchange list)."""
-        url: str = f"{self._base_url}/v1/sessions/{self._agent_id}/{self._session_id}"
-        async with httpx.AsyncClient() as client:
-            response: httpx.Response = await client.get(
-                url,
-                headers=self._headers(),
-                timeout=60.0,
-            )
-
-        if response.status_code == 404:
-            raise SessionExpiredError(
-                f"session not found: {self._agent_id}/{self._session_id}"
-            )
-        if response.status_code != 200:
-            raise BridgeAPIError(
-                f"get session failed: {response.status_code} {response.text}"
-            )
-
-        return response.json()  # type: ignore[no-any-return]
 
     # ── Chat ──────────────────────────────────────────────────────────
 
@@ -132,7 +106,7 @@ class BridgeClient(IBrain):
             raise BridgeAPIError(f"bridge request timed out: {e}") from e
 
         if response.status_code == 404:
-            raise SessionExpiredError(
+            raise SessionNotFoundError(
                 f"session not found: {self._agent_id}/{self._session_id}"
             )
         if response.status_code == 502:
@@ -170,6 +144,8 @@ class BridgeClient(IBrain):
         ``{`` are treated as continuations of the previous line and are
         accumulated until a valid JSON object emerges.
         """
+        import json
+
         actions: list[BotAction] = []
         buffer: str = ""
 

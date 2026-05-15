@@ -43,8 +43,6 @@ class Settings(BaseSettings):
     # ── Context ──
     context_window_size: int = 50
     max_stored_messages: int = 500
-    sync_watchdog_interval: int = 300
-
     # ── Prompts ──
     personality_file: str = "prompts/personality.md"
     instruction_file: str = "prompts/instruction.md"

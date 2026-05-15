@@ -42,14 +42,11 @@ from salieri.core.notifier import (
 )
 from salieri.core.observer import Observer
 from salieri.core.ports import (
-    GetLatestSnapshot,
     IBrain,
     IMessageSink,
     IMessageSource,
     IMessageStore,
     IPromptBuilder,
-    ISessionManager,
-    SaveSnapshot,
 )
 from salieri.core.prompt import PromptBuilder
 from salieri.core.scheduler import Scheduler
@@ -73,14 +70,12 @@ __all__ = [
     "Element",
     "Emoji",
     "File",
-    "GetLatestSnapshot",
     "IBrain",
     "IMessageSink",
     "IMessageSource",
     "IMessageStore",
     "INotifier",
     "IPromptBuilder",
-    "ISessionManager",
     "Image",
     "Italic",
     "LineBreak",
@@ -92,7 +87,6 @@ __all__ = [
     "Paragraph",
     "PromptBuilder",
     "Quote",
-    "SaveSnapshot",
     "Scheduler",
     "Sharp",
     "Spoiler",

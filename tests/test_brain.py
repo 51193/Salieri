@@ -132,25 +132,10 @@ class TestBrain:
     def mock_prompt_builder(self) -> MagicMock:
         return MagicMock()
 
-    @pytest.fixture
-    def mock_session_mgr(self) -> AsyncMock:
-        return AsyncMock()
-
-    @pytest.fixture
-    def mock_get_latest_snapshot(self) -> AsyncMock:
-        return AsyncMock()
-
-    @pytest.fixture
-    def mock_save_snapshot(self) -> AsyncMock:
-        return AsyncMock()
-
     async def test_think_returns_actions(
         self,
         mock_bridge: AsyncMock,
         mock_prompt_builder: MagicMock,
-        mock_session_mgr: AsyncMock,
-        mock_get_latest_snapshot: AsyncMock,
-        mock_save_snapshot: AsyncMock,
     ) -> None:
         mock_prompt_builder.build.return_value = ("system", "user")
         mock_bridge.consult.return_value = [
@@ -159,11 +144,8 @@ class TestBrain:
         ]
 
         brain = Brain(
-            mock_bridge,
-            mock_prompt_builder,
-            mock_session_mgr,
-            mock_get_latest_snapshot,
-            mock_save_snapshot,
+            bridge=mock_bridge,
+            prompt_builder=mock_prompt_builder,
         )
 
         context: list[DomainMessage] = []

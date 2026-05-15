@@ -20,7 +20,6 @@ import shutil
 import signal
 import tempfile
 import time
-from unittest.mock import MagicMock
 
 from salieri.core.action import BotAction
 from salieri.core.actions import ActionExecutor
@@ -58,9 +57,6 @@ class FakeEchoBrain(IBrain):
             BotAction(type="send", content=echo),
             BotAction(type="next_glance", content="fast"),
         ]
-
-    async def get_session(self) -> dict[str, object]:
-        return {}
 
 
 class FakePromptBuilder(IPromptBuilder):
@@ -116,17 +112,12 @@ async def main() -> None:
     fake_sink = FakeSink()
     fake_brain = FakeEchoBrain()
     prompt_builder = FakePromptBuilder()
-    session_mgr = MagicMock()
-    session_mgr.handle_consult_error = MagicMock()
 
     # ── Real core pipeline ─────────────────────────────────────────────
     executor = ActionExecutor(fake_sink, _CHANNEL_ID)
     brain = Brain(
         bridge=fake_brain,
         prompt_builder=prompt_builder,
-        session_manager=session_mgr,
-        get_latest_snapshot=lambda: None,
-        save_snapshot=lambda _json, _sha: True,
     )
     mention_notifier = MentionNotifier()
     alarm_notifier = AlarmNotifier(_ALARM_INTERVAL, _ALARM_INTERVAL)

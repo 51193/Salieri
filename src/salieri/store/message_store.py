@@ -1,12 +1,11 @@
 """SQLite implementation of IMessageStore.
 
-Stores DomainMessage records, session snapshots (for MemoryBridge session
-recovery), and provides cursor-based incremental message queries.
+Stores DomainMessage records and provides cursor-based incremental
+message queries.
 """
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import aiosqlite
@@ -34,15 +33,6 @@ _CREATE_INDEXES: list[str] = [
     "CREATE INDEX IF NOT EXISTS idx_timestamp ON messages(timestamp DESC);",
     "CREATE INDEX IF NOT EXISTS idx_channel ON messages(channel_id);",
 ]
-
-_CREATE_SNAPSHOTS_SQL: str = """
-CREATE TABLE IF NOT EXISTS session_snapshots (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    messages   TEXT NOT NULL,
-    sha        TEXT NOT NULL UNIQUE,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-"""
 
 _INSERT_MESSAGE_SQL: str = """
 INSERT OR IGNORE INTO messages
@@ -73,14 +63,6 @@ WHERE message_id NOT IN (
 );
 """
 
-_INSERT_SNAPSHOT_SQL: str = """
-INSERT OR IGNORE INTO session_snapshots (messages, sha) VALUES (?, ?);
-"""
-
-_SELECT_LATEST_SNAPSHOT_SQL: str = """
-SELECT messages FROM session_snapshots ORDER BY id DESC LIMIT 1;
-"""
-
 
 class MessageStore(IMessageStore):
     """SQLite-backed message store."""
@@ -99,7 +81,6 @@ class MessageStore(IMessageStore):
             await db.execute(_CREATE_MESSAGES_SQL)
             for idx_sql in _CREATE_INDEXES:
                 await db.execute(idx_sql)
-            await db.execute(_CREATE_SNAPSHOTS_SQL)
             await db.commit()
 
     # ── Messages ──────────────────────────────────────────────────────
@@ -152,40 +133,6 @@ class MessageStore(IMessageStore):
             row = await cursor.fetchone()
             after: int = int(_row_value(row, 0))
             return before - after
-
-    # ── Session snapshots ─────────────────────────────────────────────
-
-    async def save_snapshot(self, messages_json: str, sha: str) -> bool:
-        """Save a session snapshot. Returns True if inserted, False if duplicate."""
-        async with aiosqlite.connect(self._db_path) as db:
-            cursor: aiosqlite.Cursor = await db.execute(
-                _INSERT_SNAPSHOT_SQL, (messages_json, sha)
-            )
-            await db.commit()
-            return cursor.rowcount > 0
-
-    async def get_latest_snapshot(self) -> list[dict[str, str]] | None:
-        """Get the most recent session snapshot as a list of exchange dicts."""
-        async with aiosqlite.connect(self._db_path) as db:
-            cursor: aiosqlite.Cursor = await db.execute(_SELECT_LATEST_SNAPSHOT_SQL)
-            row: Any = await cursor.fetchone()
-            if row is None:
-                return None
-            raw: str = _row_value(row, 0)
-            try:
-                parsed: object = json.loads(raw)
-                if isinstance(parsed, list):
-                    return [
-                        {"role": str(m.get("role", "")), "content": str(m.get("content", ""))}
-                        for m in parsed
-                        if isinstance(m, dict)
-                    ]
-            except json.JSONDecodeError:
-                import logging
-
-                _logger = logging.getLogger("salieri.store")
-                _logger.warning("corrupted session snapshot, treating as missing")
-            return None
 
     # ── Helpers ──────────────────────────────────────────────────────
 

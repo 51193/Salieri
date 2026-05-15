@@ -6,7 +6,7 @@ Wires the full pipeline:
   Scheduler -> Brain -> MemoryBridge -> BotAction -> Satori send
 
 The Scheduler runs a state machine: IDLE (wait for notification)
-→ THINKING (consult LLM) → WAITING (next_glance interval) → ...
+-> THINKING (consult LLM) -> WAITING (next_glance interval) -> ...
 
 Usage:
   salieri            Start the evocation gateway
@@ -25,7 +25,6 @@ from pathlib import Path
 
 from salieri import __version__
 from salieri.adapters.bridge.client import BridgeClient
-from salieri.adapters.bridge.session import SessionManager
 from salieri.adapters.satori.client import SatoriClient
 from salieri.adapters.satori.ws_client import SatoriWsClient
 from salieri.config import Settings
@@ -107,17 +106,12 @@ async def run() -> None:
     satori: SatoriClient = SatoriClient(settings, store=store)
 
     bridge: BridgeClient = BridgeClient(settings)
-    session_mgr: SessionManager = SessionManager(bridge)
     prompt_builder: PromptBuilder = PromptBuilder(
         settings.personality_file, settings.instruction_file
     )
     brain: Brain = Brain(
         bridge=bridge,
         prompt_builder=prompt_builder,
-        session_manager=session_mgr,
-        get_latest_snapshot=store.get_latest_snapshot,
-        save_snapshot=store.save_snapshot,
-        watchdog_interval=settings.sync_watchdog_interval,
     )
     executor: ActionExecutor = ActionExecutor(satori, _CHANNEL_ID)
 
@@ -150,7 +144,7 @@ async def run() -> None:
 
     # ── Startup ──
     logger.info("initializing MemoryBridge session...")
-    await session_mgr.initialize()
+    await bridge.create_session()
 
     logger.info("warming up...")
     cursor.load()
@@ -181,7 +175,6 @@ async def run() -> None:
     )
 
     ws.start()
-    brain.start_watchdog()
     logger.info(
         "salieri ready — idle alarm %.0f–%.0fs, cold-start %d msgs (Ctrl+C to stop)",
         float(settings.alarm_min_interval),
@@ -197,7 +190,6 @@ async def run() -> None:
     await scheduler.run(stop)
 
     logger.info("shutting down...")
-    await brain.stop_watchdog()
     await ws.stop()
     logger.info("salieri stopped")
 

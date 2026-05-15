@@ -50,8 +50,7 @@ main.py                         # 入口，组装所有组件
   │   │   ├── serializer.py     # 元素对象 → 元素字符串
   │   │   └── ws_client.py      # WebSocket 事件接收（替代 WebHook）
   │   └── bridge/               # MemoryBridge 适配
-  │       ├── client.py         # HTTP 客户端，实现 IBrain
-  │       └── session.py        # Session 生命周期管理，实现 ISessionManager
+  │       └── client.py         # HTTP 客户端，实现 IBrain
   │
   ├── core/                     # 领域核心：不依赖外部协议/框架
   │   ├── ports.py              # 所有接口定义 (ABC)
@@ -165,19 +164,6 @@ User:    [格式化后的最近 N 条群聊消息]
 
 ```sql
 CREATE TABLE IF NOT EXISTS messages (
-    message_id   TEXT PRIMARY KEY,
-    channel_id   TEXT NOT NULL,
-    guild_id     TEXT,
-    user_id      TEXT NOT NULL,
-    user_name    TEXT,
-    content      TEXT NOT NULL,   -- 原始元素字符串
-    plain_text   TEXT NOT NULL,   -- 提取的纯文本
-    timestamp    REAL NOT NULL,
-    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE INDEX IF NOT EXISTS idx_timestamp ON messages(timestamp DESC);
-CREATE INDEX IF NOT EXISTS idx_channel ON messages(channel_id);
-```
 
 ### 4.6 MemoryBridge Session 记录
 
@@ -217,18 +203,8 @@ class IBrain(ABC):
     async def consult(
         self, system_prompt: str, user_context: str
     ) -> list[BotAction]: ...
-    async def get_session(self) -> dict[str, object]: ...
 
 class IPromptBuilder(ABC):
-    """提示词构建"""
-    def build(self, context: list[DomainMessage]) -> tuple[str, str]: ...
-
-class ISessionManager(ABC):
-    """Session 生命周期管理（bridge 适配层实现）"""
-    async def handle_consult_error(
-        self, error: Exception,
-        get_latest_snapshot: ..., save_snapshot: ...
-    ) -> None: ...
 
 class INotifier(ABC):
     """通知器抽象 — 触发调度器唤醒"""
@@ -261,8 +237,6 @@ User Context 格式（由最近 N 条 DomainMessage 格式化）：
 1. `prompt.build(context)` → `(system, user)`
 2. `brain.consult(system, user)` → `list[BotAction]`
 3. 返回 BotAction 列表
-
-Session 管理由 `bridge/session.py` 内部封装。Brain 还负责 session snapshot 同步（SHA 去重持久化）和看门狗定时同步。
 
 ### 6.3 `core/actions.py` — 动作执行器
 
@@ -300,13 +274,6 @@ Session 管理由 `bridge/session.py` 内部封装。Brain 还负责 session sna
 
 - `fetch_recent()`: 调用 `POST /message.list`，解析返回的消息列表
 - `send()`: 调用 `POST /message.create`
-
-### 6.6 `adapters/bridge/session.py` — Session 管理
-
-职责：
-- 维护单一 `agent_id` + `session_id`（配置项）
-- `ensure_session()`: 如果没有 session，创建；如果 404，从本地 session snapshot 重建
-- 会话重建过程对 core 层透明
 
 ### 6.7 `adapters/bridge/client.py` — MemoryBridge HTTP 客户端
 
@@ -382,9 +349,7 @@ LLM 在每轮响应中必须返回一个 `next_glance` 动作：
 2. 调用 `brain.think(messages)` 获取 `BotAction` 列表
 3. `ActionExecutor` 执行 send/reply 动作（next_glance 跳过）
 4. 更新 cursor 到最新消息的时间戳
-5. 等待 1 秒（MemoryBridge BackgroundTask 延迟）
-6. 同步 session snapshot
-7. 从 actions 中提取 `next_glance`，决定下一个状态
+5. 从 actions 中提取 `next_glance`，决定下一个状态
 
 ### 7.5 @提及检测
 
@@ -406,7 +371,7 @@ LLM 在每轮响应中必须返回一个 `next_glance` 动作：
 2. 存入 `IMessageStore`
 3. 创建 MemoryBridge session
 4. 设置 cursor 初始位置
-5. 启动 WebSocket 监听 + session 同步看门狗 + 主循环
+5. 启动 WebSocket 监听 + 主循环
 
 预热期间 WebSocket 已启动，实时消息同步存入。
 
@@ -442,7 +407,6 @@ NEXT_GLANCE_LONG_MAX=120
 # ── 上下文 ──
 CONTEXT_WINDOW_SIZE=50
 MAX_STORED_MESSAGES=500
-SYNC_WATCHDOG_INTERVAL=300
 
 # ── 提示词 ──
 PERSONALITY_FILE=prompts/personality.md
@@ -458,7 +422,7 @@ MVP 仅实现最简链路，验证从接收消息到发送消息的完整通道�
 - 闹钟 + @通知 Notifier 抽象 → 调度器状态机（IDLE/THINKING/WAITING）
 - next_glance 档位控制回看节奏
 - Satori 元素解析/序列化（仅核心元素：text, at, quote, img）
-- Session 管理（创建/重建）
+- Session 管理（MemoryBridge 内置持久化）
 
 **不包含**（预留位置）：
 - 完整元素库 → 先实现核心元素，其余元素模型预留
@@ -514,9 +478,7 @@ Salieri/
 │       │   │   ├── serializer.py   # 元素对象 → 元素字符串
 │       │   │   └── ws_client.py    # WebSocket 事件接收
 │       │   └── bridge/
-│       │       ├── __init__.py
-│       │       ├── client.py       # IBrain 实现
-│       │       └── session.py      # Session 生命周期，实现 ISessionManager
+│       │       └── client.py       # IBrain 实现
 │       │
 │       └── store/                  # 持久化适配
 │           ├── __init__.py
@@ -536,7 +498,6 @@ Salieri/
     ├── test_prompt.py
     ├── test_scheduler.py
     ├── test_serializer.py
-    └── test_session.py
 ```
 
 ## 十二、开发阶段（精简后）

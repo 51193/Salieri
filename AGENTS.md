@@ -205,7 +205,7 @@ Python 侧：使用 `__all__` 显式控制导出，模块内部符号用 `_` 前
 
 ### 7.1 命名即文档
 
-- 类型名称应表达职责（`SessionManager`，不是 `SessionHelper`）。
+- 类型名称应表达职责（`Brain`，不是 `BrainHelper`）。
 - 方法名称应表达动作（`create_session`，不是 `do_create`）。
 - 禁止泛化命名：`helper`、`util`、`common`、`global`、`misc`。
 - 禁止以 `impl` 作为主要语义来源。
@@ -385,7 +385,7 @@ Python 单进程 (asyncio)
 
 ## S7. 错误显式化
 
-- 自定义异常类，命名清晰（如 `SessionExpiredError`、`SatoriAPIError`）
+- 自定义异常类，命名清晰（如 `SessionNotFoundError`、`SatoriAPIError`）
 - 禁止使用裸 `Exception` 或 `except: pass`
 - 每个异常携带明确的错误消息
 
@@ -406,9 +406,9 @@ Python 单进程 (asyncio)
 ## S10. Session 管理
 
 - 与 MemoryBridge 共用单一 `agent_id` + `agent_session_id`（配置项）
-- MemoryBridge session 是纯内存的，重启丢失
-- Salieri 本地持久化 bridge_exchanges（发给 MemoryBridge 的历史 exchange）
-- 检测到 session 404 时，用本地 exchange 重建 session
+- MemoryBridge session 内置 SQLite 持久化，重启不丢失
+- 启动时调用 `POST /v1/sessions` 创建 session（幂等：409 已存在则静默继续）
+- 检测到 session 404 时直接失败，不做本地重建
 
 ## S11. LLM 结构化输出
 

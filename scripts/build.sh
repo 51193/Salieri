@@ -96,7 +96,8 @@ fi
 
 # Ensure shiv is available for the build step
 if [ "$DO_BUILD" = true ] && ! uv pip show shiv &>/dev/null; then
-    uv pip install shiv
+    warn "shiv not found — installing..."
+    uv pip install shiv || die "shiv install failed"
 fi
 
 # ── Checks ───────────────────────────────────────────────────────────────────
@@ -123,7 +124,7 @@ if [ "$DO_BUILD" = true ]; then
     echo ""
     echo "=== shiv build ==="
 
-    PYTHON_VER_OUT="$("${PYTHON3:-python3}" --version 2>&1)"
+    PYTHON_VER_OUT="$(python3 --version 2>&1)"
     echo "python: $PYTHON_VER_OUT"
 
     mkdir -p dist

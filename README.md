@@ -24,6 +24,8 @@ Salieri 的职责是"管道"，不做推理：
 
 ## 快速开始
 
+> **二进制用户**：从 [GitHub Releases](https://github.com/51193/Salieri/releases) 下载 `salieri.pyz` 即可运行，无需克隆源码。详见 [从 Release 安装](#从-release-安装)。
+
 ### 环境要求
 
 - Python 3.11+

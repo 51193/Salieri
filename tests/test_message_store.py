@@ -122,3 +122,15 @@ class TestGetMessagesAfter:
         await store.save(make_msg("a", timestamp=1))
         after = await store.get_messages_after(None, 10)
         assert len(after) == 1
+
+    async def test_get_messages_after_limit_returns_most_recent(
+        self, store: MessageStore
+    ) -> None:
+        """When more messages exist than the limit, return the most recent
+        ones (not the oldest)."""
+        for i in range(1, 11):
+            await store.save(make_msg(f"msg-{i}", content_text=str(i), timestamp=i))
+
+        after = await store.get_messages_after(0, 3)
+        assert len(after) == 3
+        assert [m.content_text for m in after] == ["8", "9", "10"]

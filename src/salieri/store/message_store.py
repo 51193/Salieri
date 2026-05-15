@@ -50,10 +50,12 @@ ORDER BY timestamp ASC;
 
 _SELECT_AFTER_SQL: str = """
 SELECT message_id, channel_id, guild_id, user_id, user_name, content, plain_text, timestamp
-FROM messages
-WHERE timestamp > ?
-ORDER BY timestamp ASC
-LIMIT ?;
+FROM (
+    SELECT * FROM messages
+    WHERE timestamp > ?
+    ORDER BY timestamp DESC LIMIT ?
+)
+ORDER BY timestamp ASC;
 """
 
 _PRUNE_SQL: str = """

@@ -9,9 +9,9 @@ import html
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from salieri.adapters.satori.elements import Element
+    from salieri.core.elements import Element
 
-from salieri.adapters.satori.elements import Text
+from salieri.core.elements import Text
 
 __all__ = ["serialize", "to_plain_text"]
 

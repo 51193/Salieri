@@ -4,7 +4,10 @@ from salieri.adapters.bridge.client import BridgeClient
 from salieri.adapters.bridge.session import SessionManager
 from salieri.adapters.satori.client import SatoriClient
 from salieri.adapters.satori.domain import build_domain_message
-from salieri.adapters.satori.elements import (
+from salieri.adapters.satori.parser import parse
+from salieri.adapters.satori.serializer import serialize, to_plain_text
+from salieri.adapters.satori.ws_client import SatoriWsClient
+from salieri.core.elements import (
     At,
     Audio,
     Author,
@@ -32,9 +35,6 @@ from salieri.adapters.satori.elements import (
     is_void,
     resolve_tag,
 )
-from salieri.adapters.satori.parser import parse
-from salieri.adapters.satori.serializer import serialize, to_plain_text
-from salieri.adapters.satori.ws_client import SatoriWsClient
 
 __all__ = [
     "At",

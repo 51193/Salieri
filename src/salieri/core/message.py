@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from salieri.adapters.satori.elements import Element
+    from salieri.core.elements import Element
 
 __all__ = ["DomainMessage"]
 

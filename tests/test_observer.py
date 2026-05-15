@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from salieri.adapters.satori.elements import At
+from salieri.core.elements import At
 from salieri.core.message import DomainMessage
 from salieri.core.observer import Observer
 

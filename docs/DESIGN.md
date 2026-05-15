@@ -23,7 +23,7 @@ Salieri 是一个 QQ 群聊 Bot 的**自主唤起网关**。它作为 Satori 协
 | 层 | 选型 | 理由 |
 |----|------|------|
 | 语言 | Python 3.11+ | 与 MemoryBridge 一致，共享生态、部署模式 |
-| Web 框架 | FastAPI + Uvicorn | WebHook 接收端 |
+| Web 框架 | websockets | WebSocket 事件推送（替代 FastAPI WebHook） |
 | 异步 HTTP | httpx | Satori API 客户端 + MemoryBridge 客户端 |
 | 本地持久化 | aiosqlite | 消息存储，最小依赖 |
 | 配置 | pydantic-settings | `.env` 注入，与 MemoryBridge 同模式 |
@@ -37,28 +37,25 @@ Salieri 是一个 QQ 群聊 Bot 的**自主唤起网关**。它作为 Satori 协
 
 ## 三、分层架构
 
-严格遵守单向依赖。依赖方向：`core/` ← `adapters/` ← `server/` ← `main.py`
+严格遵守单向依赖。依赖方向：`core/` ← `adapters/` ← `main.py`
 
 ```
 main.py                         # 入口，组装所有组件
-  │
-  ├── server/                   # 基础设施：WebHook 接收
-  │   └── webhook.py            # FastAPI 路由，将外部事件转为内部调用
   │
   ├── adapters/                 # 适配层：外部协议 ↔ 核心接口
   │   ├── satori/               # Satori 协议适配
   │   │   ├── client.py         # HTTP 客户端，实现 IMessageSource / IMessageSink
   │   │   ├── domain.py         # DomainMessage 构造（HTTP 和 WS 共享）
-  │   │   ├── elements.py       # 标准元素 dataclass
   │   │   ├── parser.py         # 元素字符串 → 元素对象
   │   │   ├── serializer.py     # 元素对象 → 元素字符串
-  │   │   └── ws_client.py      # WebSocket 事件接收
+  │   │   └── ws_client.py      # WebSocket 事件接收（替代 WebHook）
   │   └── bridge/               # MemoryBridge 适配
   │       ├── client.py         # HTTP 客户端，实现 IBrain
   │       └── session.py        # Session 生命周期管理，实现 ISessionManager
   │
   ├── core/                     # 领域核心：不依赖外部协议/框架
   │   ├── ports.py              # 所有接口定义 (ABC)
+  │   ├── elements.py           # Satori 元素 dataclass 定义
   │   ├── observer.py           # 消息监听 → 存入 IMessageStore + @检测
   │   ├── notifier.py           # 通知器抽象（AlarmNotifier + MentionNotifier + CombinedNotifier）
   │   ├── scheduler.py          # 调度层状态机（IDLE/THINKING/WAITING）
@@ -76,7 +73,6 @@ main.py                         # 入口，组装所有组件
 
 - `core/ports.py` 定义所有抽象接口。`core/` 其余模块仅依赖 `ports.py` 和 Python 标准库。
 - `adapters/` 和 `store/` 实现 `core/ports.py` 中的接口。
-- `server/` 使用适配层实现，将外部事件路由到核心。
 - `main.py` 做依赖注入：实例化具体实现，注入给核心模块。
 - 任何模块不得反向依赖上层模块。不得出现循环导入。
 
@@ -323,14 +319,11 @@ Session 管理由 `bridge/session.py` 内部封装。Brain 还负责 session sna
 
 请求中不使用流式（`stream=false`），Bot 不需要打字机效果。
 
-### 6.8 `server/webhook.py` — WebHook 接收
+### 6.7 `adapters/satori/ws_client.py` — WebSocket 事件接收
 
-FastAPI 路由：`POST /satori/events`
+通过 WebSocket 连接 Satori 协议的 `/v1/events` 端点，接收消息事件。在连接时发送 `ident` 认证帧，维持心跳，解析收到的消息事件并通过 `build_domain_message()` 构造 `DomainMessage`，提交给 Observer 处理。
 
-- 验证 `Authorization: Bearer {token}` 请求头
-- 验证 `Satori-Opcode: 0`（EVENT）
-- 仅处理 `type: "message-created"` 事件
-- 提取事件字段 → 构造 DomainMessage → 提交给 Observer
+消息事件仅处理 `type: "message-created"`。
 
 ## 七、唤起引擎（状态机 + Notifier）
 
@@ -461,7 +454,7 @@ INSTRUCTION_FILE=prompts/instruction.md
 MVP 仅实现最简链路，验证从接收消息到发送消息的完整通道：
 
 **包含**：
-- WebHook 接收消息事件 → 解析 → 持久化
+- WebSocket 接收消息事件 → 解析 → 持久化
 - 闹钟 + @通知 Notifier 抽象 → 调度器状态机（IDLE/THINKING/WAITING）
 - next_glance 档位控制回看节奏
 - Satori 元素解析/序列化（仅核心元素：text, at, quote, img）
@@ -474,7 +467,7 @@ MVP 仅实现最简链路，验证从接收消息到发送消息的完整通道�
 - 按钮/交互事件处理
 - 消息编辑/撤回
 
-## 十一、项目结构（终态）
+## 十一、项目结构（当前）
 
 ```
 Salieri/
@@ -485,8 +478,10 @@ Salieri/
 ├── docs/
 │   └── DESIGN.md                   # 本文档
 ├── prompts/
+│   ├── personality.example.md      # 人格描述模板
+│   ├── instruction.example.md      # 行为指令模板
 │   ├── personality.md              # 用户编写：Bot 人格描述
-│   └── instruction.md             # 用户编写：Bot 行为指令 + 输出格式约束
+│   └── instruction.md              # 用户编写：Bot 行为指令 + 输出格式约束
 ├── src/
 │   └── salieri/
 │       ├── __init__.py
@@ -500,12 +495,14 @@ Salieri/
 │       │   ├── ports.py            # 所有抽象接口 (ABC)
 │       │   ├── message.py          # DomainMessage dataclass
 │       │   ├── action.py           # BotAction dataclass
+│       │   ├── elements.py         # Satori 元素 dataclass 定义
 │       │   ├── observer.py         # 消息监听 → IMessageStore + @检测
 │       │   ├── notifier.py         # INotifier + AlarmNotifier + MentionNotifier + CombinedNotifier
 │       │   ├── scheduler.py        # 调度层状态机（IDLE/THINKING/WAITING）
 │       │   ├── prompt.py           # 提示词构建
 │       │   ├── brain.py            # LLM 调用 + 输出解析
-│       │   └── actions.py          # 动作执行器
+│       │   ├── actions.py          # 动作执行器
+│       │   └── cursor.py           # 消息游标
 │       │
 │       ├── adapters/               # 适配层
 │       │   ├── __init__.py
@@ -513,7 +510,6 @@ Salieri/
 │       │   │   ├── __init__.py
 │       │   │   ├── client.py       # IMessageSource + IMessageSink
 │       │   │   ├── domain.py       # DomainMessage 构造（共享）
-│       │   │   ├── elements.py     # 标准元素 dataclass
 │       │   │   ├── parser.py       # 元素字符串 → 元素对象
 │       │   │   ├── serializer.py   # 元素对象 → 元素字符串
 │       │   │   └── ws_client.py    # WebSocket 事件接收
@@ -522,13 +518,9 @@ Salieri/
 │       │       ├── client.py       # IBrain 实现
 │       │       └── session.py      # Session 生命周期，实现 ISessionManager
 │       │
-│       ├── store/                  # 持久化适配
-│       │   ├── __init__.py
-│       │   └── message_store.py    # IMessageStore SQLite 实现
-│       │
-│       └── server/                 # 基础设施
+│       └── store/                  # 持久化适配
 │           ├── __init__.py
-│           └── webhook.py          # FastAPI WebHook 路由
+│           └── message_store.py    # IMessageStore SQLite 实现
 │
 └── tests/
     ├── __init__.py
@@ -553,14 +545,15 @@ Salieri/
 - `pyproject.toml`、`config.py`、`exceptions.py`、`logging.py`
 - `core/ports.py`（所有接口）
 - `core/message.py`、`core/action.py`（领域数据模型）
-- `adapters/satori/elements.py`（核心元素）、`parser.py`、`serializer.py`
+- `core/elements.py`（核心元素）、`adapters/satori/parser.py`、`serializer.py`
 - 测试：元素解析/序列化
 
-### Phase 2: 持久化 + WebHook（跑通消息接收链路）
+### Phase 2: 持久化 + 消息接收（跑通消息接收链路）
 - `store/message_store.py`（SQLite）
-- `server/webhook.py`（FastAPI）
 - `core/observer.py`
-- 测试：消息存储 + WebHook 接收
+- `adapters/satori/domain.py`（DomainMessage 构造）
+- `adapters/satori/ws_client.py`（WebSocket 事件接收）
+- 测试：消息存储 + 消息接收
 
 ### Phase 3: MemoryBridge 连接（跑通 LLM 调用链路）
 - `adapters/bridge/client.py`（IBrain）
@@ -578,8 +571,6 @@ Salieri/
 - `core/scheduler.py`（调度层状态机）
 - `main.py`（组装所有组件）
 - `adapters/satori/client.py`（IMessageSource：message.list）
-- `adapters/satori/ws_client.py`（WebSocket 事件接收）
-- `adapters/satori/domain.py`（DomainMessage 构造，HTTP 与 WS 共享）
 - 测试：notifier + scheduler 状态机 + 集成测试
 
 ### Phase 5: 扩展（非 MVP）

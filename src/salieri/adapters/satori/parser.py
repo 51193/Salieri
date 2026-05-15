@@ -17,14 +17,14 @@ import html
 import re
 from typing import TYPE_CHECKING
 
-from salieri.adapters.satori.elements import (
+from salieri.core.elements import (
     Text,
     is_void,
     resolve_tag,
 )
 
 if TYPE_CHECKING:
-    from salieri.adapters.satori.elements import Element
+    from salieri.core.elements import Element
 
 __all__ = ["parse"]
 

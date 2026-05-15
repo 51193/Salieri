@@ -89,6 +89,7 @@ class Scheduler:
             glance_tiers if glance_tiers is not None else dict(_GLANCE_DEFAULTS)
         )
         self._state: _State = _State.IDLE
+        self._next_glance_deadline: float = 0.0
 
     # ── Main loop ──────────────────────────────────────────────────────
 
@@ -118,23 +119,43 @@ class Scheduler:
     # ── State: THINKING ─────────────────────────────────────────────────
 
     async def _handle_thinking(self, stop: asyncio.Event) -> None:
-        messages: list[DomainMessage] = []
+        messages = await self._fetch_context()
+        if messages is None:
+            return
+
+        actions = await self._call_brain(stop, messages)
+        if actions is None:
+            return
+
+        sent_count, reply_count = await self._execute_actions(actions)
+
+        if messages:
+            self._cursor.update(messages[-1].timestamp)
+
+        if await self._sync_session(stop):
+            return
+
+        self._transition_by_glance(actions, sent_count, reply_count)
+
+    async def _fetch_context(self) -> list[DomainMessage] | None:
         try:
-            messages = await self._store.get_messages_after(
+            return await self._store.get_messages_after(
                 self._cursor.get(), self._context_size
             )
         except Exception:
             logger.exception("failed to read context")
             self._state = _State.IDLE
-            return
+            return None
 
+    async def _call_brain(
+        self, stop: asyncio.Event, messages: list[DomainMessage]
+    ) -> list[BotAction] | None:
         structured_info(
             logger,
             "state=THINKING consult",
             context_size=len(messages),
             cursor=self._cursor.get(),
         )
-
         think_task = asyncio.create_task(self._brain.think(messages))
         stop_task = asyncio.create_task(stop.wait())
         done, _ = await asyncio.wait(
@@ -142,16 +163,15 @@ class Scheduler:
         )
         if stop_task in done:
             think_task.cancel()
-            return
-
+            return None
         try:
-            actions = think_task.result()
+            return think_task.result()
         except Exception:
             logger.exception("brain think failed")
             self._state = _State.IDLE
-            return
+            return None
 
-        # Execute send/reply actions (next_glance is skipped by executor)
+    async def _execute_actions(self, actions: list[BotAction]) -> tuple[int, int]:
         sent_count = 0
         reply_count = 0
         if actions:
@@ -165,16 +185,12 @@ class Scheduler:
                     await self._executor.execute(actions)
                 except Exception:
                     logger.exception("action execution failed")
+        return sent_count, reply_count
 
-        # Advance cursor
-        if messages:
-            self._cursor.update(messages[-1].timestamp)
-
-        # Session sync (with MemoryBridge delay)
+    async def _sync_session(self, stop: asyncio.Event) -> bool:
         await asyncio.sleep(_SESSION_SYNC_DELAY)
         if stop.is_set():
-            return
-
+            return True
         sync_task = asyncio.create_task(self._brain.sync_session())
         stop_task = asyncio.create_task(stop.wait())
         done, _ = await asyncio.wait(
@@ -182,9 +198,12 @@ class Scheduler:
         )
         if stop_task in done:
             sync_task.cancel()
-            return
+            return True
+        return False
 
-        # Determine next glance
+    def _transition_by_glance(
+        self, actions: list[BotAction], sent_count: int, reply_count: int
+    ) -> None:
         glance = self._extract_next_glance(actions)
         if glance == "done":
             structured_info(

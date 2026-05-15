@@ -181,7 +181,10 @@ class MessageStore(IMessageStore):
                         if isinstance(m, dict)
                     ]
             except json.JSONDecodeError:
-                pass
+                import logging
+
+                _logger = logging.getLogger("salieri.store")
+                _logger.warning("corrupted session snapshot, treating as missing")
             return None
 
     # ── Helpers ──────────────────────────────────────────────────────

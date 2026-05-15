@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from salieri.adapters.satori.elements import (
+from salieri.adapters.satori.serializer import serialize, to_plain_text
+from salieri.core.elements import (
     At,
     Bold,
     Image,
@@ -11,7 +12,6 @@ from salieri.adapters.satori.elements import (
     Quote,
     Text,
 )
-from salieri.adapters.satori.serializer import serialize, to_plain_text
 
 
 class TestSerializeBasic:

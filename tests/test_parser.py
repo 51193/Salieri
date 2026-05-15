@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from salieri.adapters.satori.elements import (
+from salieri.adapters.satori.parser import parse
+from salieri.core.elements import (
     At,
     Bold,
     Code,
@@ -16,7 +17,6 @@ from salieri.adapters.satori.elements import (
     Text,
     Underline,
 )
-from salieri.adapters.satori.parser import parse
 
 
 class TestParseBasic:
@@ -115,7 +115,7 @@ class TestParseAliases:
 
     def test_em_alias(self) -> None:
         result = parse("<em>italic</em>")
-        from salieri.adapters.satori.elements import Italic
+        from salieri.core.elements import Italic
 
         assert isinstance(result[0], Italic)
 
@@ -125,7 +125,7 @@ class TestParseAliases:
 
     def test_del_alias(self) -> None:
         result = parse("<del>strike</del>")
-        from salieri.adapters.satori.elements import Strikethrough
+        from salieri.core.elements import Strikethrough
 
         assert isinstance(result[0], Strikethrough)
 

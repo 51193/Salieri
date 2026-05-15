@@ -10,6 +10,7 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from salieri.core.elements import At
 from salieri.logging import structured_debug, structured_info
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -17,7 +18,6 @@ logger: logging.Logger = logging.getLogger(__name__)
 __all__ = ["Observer"]
 
 if TYPE_CHECKING:
-    from salieri.adapters.satori.elements import At
     from salieri.core.message import DomainMessage
     from salieri.core.ports import IMessageStore
 

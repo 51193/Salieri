@@ -165,18 +165,10 @@ User:    [格式化后的最近 N 条群聊消息]
 ```sql
 CREATE TABLE IF NOT EXISTS messages (
 
-### 4.6 MemoryBridge Session 记录
+### 4.6 MemoryBridge 集成
 
-本地区持久化 session snapshot（用于 session 丢失后重建）：
-
-```sql
-CREATE TABLE IF NOT EXISTS session_snapshots (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    messages     TEXT NOT NULL,
-    sha          TEXT NOT NULL UNIQUE,
-    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
-);
-```
+MemoryBridge 通过 Bearer token 认证，session 由 token 自动关联维护。
+Salieri 不需要本地保存 session 状态 —— MemoryBridge 是 session 的唯一权威来源。
 
 ## 五、核心接口定义
 
@@ -224,10 +216,14 @@ System Prompt 构成：
 
 User Context 格式（由最近 N 条 DomainMessage 格式化）：
 ```
-[HH:MM] 用户名 (msg_id): 消息纯文本
-[HH:MM] 用户名 (msg_id): 消息纯文本
-...
+[HH:MM] 用户名(uid:ID): 消息纯文本
+[@] [HH:MM] 用户名(uid:ID): 消息纯文本    ← 这条消息 @ 了 Bot
+>> [HH:MM] 用户名(uid:ID): 消息纯文本      ← Bot 自己发的消息
 ```
+
+`[@]` 和 `>>` 是互斥的前缀标记，`[@]` 仅出现在非 Bot 的消息上。
+
+记忆提取指令 `prompts/memory.md` 在 `--init` 时传给 MemoryBridge 的 `memory_prompt` 字段，指导 Mem0 如何从对话中提取长期记忆。
 
 ### 6.2 `core/brain.py` — 大脑
 
@@ -327,7 +323,7 @@ Salieri 的唤起由 **Notifier 抽象层** + **调度器状态机** 驱动：
 | 状态 | 行为 | 外部通知处理 |
 |------|------|-------------|
 | IDLE | 等待 CombinedNotifier 唤醒 | 接受 |
-| THINKING | fetch context → brain.think → execute actions → sync session | **丢弃** |
+| THINKING | fetch context → brain.think → execute actions | **丢弃** |
 | WAITING | asyncio.sleep(next_glance interval)，通知可中断 | **接受并中断等待** |
 
 ### 7.3 next_glance 档位
@@ -369,9 +365,8 @@ LLM 在每轮响应中必须返回一个 `next_glance` 动作：
 
 1. 通过 `IMessageSource.fetch_recent()` 拉取目标频道最近的历史消息
 2. 存入 `IMessageStore`
-3. 创建 MemoryBridge session
-4. 设置 cursor 初始位置
-5. 启动 WebSocket 监听 + 主循环
+3. 设置 cursor 初始位置
+4. 启动 WebSocket 监听 + 主循环
 
 预热期间 WebSocket 已启动，实时消息同步存入。
 
@@ -386,11 +381,26 @@ SATORI_BOT_USER_ID=
 
 # ── MemoryBridge ──
 MEMORY_BRIDGE_URL=http://localhost:8000
+MEMORY_BRIDGE_ADMIN_TOKEN=
 MEMORY_BRIDGE_TOKEN=
 
-# ── 身份 ──
-AGENT_ID=salieri-bot
-AGENT_SESSION_ID=default
+# ── LLM ──
+LLM_BASE_URL=https://api.deepseek.com
+LLM_API_KEY=
+LLM_MODEL=deepseek-chat
+LLM_THINKING=false
+LLM_REASONING_EFFORT=
+
+# ── Embedding ──
+EMBED_BASE_URL=
+EMBED_API_KEY=
+EMBED_DIMS=1024
+EMBED_PROVIDER=openai
+EMBED_MODEL=text-embedding-v4
+
+# ── Memory/Session ──
+SESSION_WINDOW_SIZE=10
+MEMORY_LIMIT=5
 
 # ── 闹钟 (idle 唤醒，秒) ──
 ALARM_MIN_INTERVAL=1800
@@ -411,6 +421,7 @@ MAX_STORED_MESSAGES=500
 # ── 提示词 ──
 PERSONALITY_FILE=prompts/personality.md
 INSTRUCTION_FILE=prompts/instruction.md
+MEMORY_PROMPT_FILE=prompts/memory.md
 ```
 
 ## 十、MVP 范围
@@ -445,7 +456,8 @@ Salieri/
 │   ├── personality.example.md      # 人格描述模板
 │   ├── instruction.example.md      # 行为指令模板
 │   ├── personality.md              # 用户编写：Bot 人格描述
-│   └── instruction.md              # 用户编写：Bot 行为指令 + 输出格式约束
+│   ├── instruction.md              # 用户编写：Bot 行为指令 + 输出格式约束
+│   └── memory.md                   # 用户编写：记忆提取指令（传给 MB 的 Mem0）
 ├── src/
 │   └── salieri/
 │       ├── __init__.py
@@ -518,13 +530,12 @@ Salieri/
 
 ### Phase 3: MemoryBridge 连接（跑通 LLM 调用链路）
 - `adapters/bridge/client.py`（IBrain）
-- `adapters/bridge/session.py`
 - `core/prompt.py`
 - `core/brain.py`
 - `core/actions.py`
 - `adapters/satori/client.py`（IMessageSink）
 - 测试：prompt 构建 + Brain → BotAction + 发送
-- prompts/ 模板文件（personality.md + instruction.md）
+- prompts/ 模板文件（personality.md + instruction.md + memory.md）
 - **本阶段完成后：完整链路可手动触发跑通**
 
 ### Phase 4: 唤起引擎 + 预热（跑通自主唤起）

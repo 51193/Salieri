@@ -58,7 +58,7 @@ bash scripts/setup.sh
 也可以手动执行：
 
 ```bash
-uv run salieri --init    # 仅初始化数据库
+uv run salieri --init    # 创建模板文件 + 数据库 + 注册 MemoryBridge token
 ```
 
 ### 3. 配置
@@ -69,27 +69,36 @@ uv run salieri --init    # 仅初始化数据库
 # Satori 协议服务器地址
 SATORI_BASE_URL=http://localhost:5600
 SATORI_TOKEN=your-satori-token
+SATORI_BOT_USER_ID=your-bot-qq-id
 
 # MemoryBridge 地址
 MEMORY_BRIDGE_URL=http://localhost:8000
+MEMORY_BRIDGE_ADMIN_TOKEN=your-admin-token
 
-# Bot 身份标识（需与 MemoryBridge 中的 agent_id 一致）
-AGENT_ID=salieri-bot
-AGENT_SESSION_ID=default
+# LLM 配置（DeepSeek 示例）
+LLM_BASE_URL=https://api.deepseek.com
+LLM_API_KEY=your-deepseek-api-key
+LLM_MODEL=deepseek-chat
 ```
 
 所有配置项详见 [`.env.example`](.env.example)。
 
 ### 4. 配置提示词
 
-Bot 的行为由两个提示词文件定义：
+Bot 的行为由三个提示词文件定义：
 
 ```bash
 # prompts/personality.md  — Bot 人格描述
 # prompts/instruction.md  — 行为指令 + 输出格式约束
+# prompts/memory.md       — 记忆提取指令（传给 MemoryBridge 的 Mem0）
 ```
 
-这两个文件是**必需的**，缺失任何一个都会导致启动失败。Salieri 在每次唤起时重新读取（支持在线热更新）。
+这三个文件是**必需的**，缺失任何一个都会导致启动失败。`--init` 会自动创建缺失的文件。
+Salieri 在每次唤起时重新读取（支持在线热更新）。
+
+上下文格式约定：
+- 以 `[@]` 开头的行——这条消息 @ 了你（需优先回复）
+- 以 `>>` 开头的行——你自己发送的消息（无需回复）
 
 ### 5. 启动
 
@@ -98,9 +107,9 @@ uv run salieri
 ```
 
 启动后 Salieri 会：
-1. 连接 MemoryBridge 创建会话
+1. 加载 MemoryBridge 配置，验证 service token
 2. 从 Satori 拉取最近消息作为热机数据
-3. 启动 WebSocket 监听 + 会话同步
+3. 启动 WebSocket 监听
 4. 闹钟按配置间隔触发，调度层检查新消息并决定是否唤起 LLM
 
 ## 从 Release 安装
@@ -110,7 +119,7 @@ uv run salieri
 ```bash
 mkdir -p /opt/salieri && cd /opt/salieri
 wget https://github.com/51193/Salieri/releases/latest/download/salieri.pyz
-python3 salieri.pyz --init    # 初始化数据库
+python3 salieri.pyz --init    # 创建模板文件 + 初始化
 # 编辑 .env 填入配置
 python3 salieri.pyz           # 启动
 ```

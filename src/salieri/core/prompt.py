@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 from pathlib import Path
 
+from salieri.core.elements import At
 from salieri.core.message import DomainMessage
 from salieri.core.ports import IPromptBuilder
 from salieri.exceptions import ConfigError
@@ -23,9 +24,12 @@ class PromptBuilder(IPromptBuilder):
     User context = formatted recent messages.
     """
 
-    def __init__(self, personality_file: str, instruction_file: str) -> None:
+    def __init__(
+        self, personality_file: str, instruction_file: str, bot_user_id: str = "",
+    ) -> None:
         self._personality_path: Path = Path(personality_file)
         self._instruction_path: Path = Path(instruction_file)
+        self._bot_user_id: str = bot_user_id
 
         if not self._personality_path.is_file():
             raise ConfigError(
@@ -61,16 +65,44 @@ class PromptBuilder(IPromptBuilder):
             raise ConfigError(f"file disappeared: {path}")
         return path.read_text(encoding="utf-8").strip()
 
-    @staticmethod
-    def _format_context(messages: list[DomainMessage]) -> str:
-        """Format recent messages as a readable context string."""
+    def _format_context(self, messages: list[DomainMessage]) -> str:
+        """Format recent messages as a readable context string.
+
+        Prefix markers:
+        - ``[@]`` — this message @-mentions the bot (only from others)
+        - ``>>``  — this message was sent by the bot itself
+        """
         lines: list[str] = []
         for msg in messages:
             ts: str = _format_timestamp(msg.timestamp)
             name: str = msg.user_display_name or msg.user_id
-            lines.append(f"[{ts}] {name}(uid:{msg.user_id}): {msg.content_text}")
+            markers: list[str] = []
+            is_self: bool = msg.user_id == self._bot_user_id and self._bot_user_id != ""
+            if (
+                not is_self
+                and self._bot_user_id
+                and self._message_mentions_bot(msg, self._bot_user_id)
+            ):
+                markers.append("[@]")
+            if is_self:
+                markers.append(">>")
+            prefix: str = " ".join(markers) + " " if markers else ""
+            lines.append(
+                f"{prefix}[{ts}] {name}(uid:{msg.user_id}): {msg.content_text}"
+            )
 
         return "\n".join(lines)
+
+    @staticmethod
+    def _message_mentions_bot(msg: DomainMessage, bot_user_id: str) -> bool:
+        for el in msg.elements:
+            if el.tag == "at":
+                at_el: At = el  # type: ignore[assignment]
+                if at_el.type == "all":
+                    return True
+                if bot_user_id and at_el.id == bot_user_id:
+                    return True
+        return False
 
 
 def _format_timestamp(ts: int) -> str:

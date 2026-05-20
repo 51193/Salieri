@@ -1,7 +1,7 @@
 """MemoryBridge HTTP client — implements IBrain.
 
 Handles communication with the MemoryBridge API:
-- POST /v1/sessions
+- POST /v1/admin/tokens  (token registration)
 - POST /v1/chat/completions
 """
 
@@ -15,7 +15,7 @@ import httpx
 from salieri.config import Settings
 from salieri.core.action import BotAction
 from salieri.core.ports import IBrain
-from salieri.exceptions import BridgeAPIError, SessionNotFoundError
+from salieri.exceptions import BridgeAPIError
 from salieri.logging import structured_info
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -31,48 +31,66 @@ class BridgeClient(IBrain):
     def __init__(self, settings: Settings) -> None:
         self._base_url: str = settings.memory_bridge_url.rstrip("/")
         self._token: str = settings.memory_bridge_token
-        self._agent_id: str = settings.agent_id
-        self._session_id: str = settings.agent_session_id
+        self._model: str = settings.llm_model
+        self._thinking: bool = settings.llm_thinking
+        self._reasoning_effort: str = settings.llm_reasoning_effort
 
-    @property
-    def agent_id(self) -> str:
-        return self._agent_id
+    # ── Token Registration ────────────────────────────────────────────
 
-    @property
-    def session_id(self) -> str:
-        return self._session_id
+    @staticmethod
+    async def register_token(
+        settings: Settings, *, memory_prompt: str | None = None,
+    ) -> str:
+        """Register a service token with MemoryBridge.
 
-    # ── Session management ────────────────────────────────────────────
-
-    async def create_session(self) -> None:
-        """Create a new MemoryBridge session."""
+        Uses the admin token to call POST /v1/admin/tokens.
+        Returns the generated service token string.
+        """
         body: dict[str, object] = {
-            "agent_id": self._agent_id,
-            "agent_session_id": self._session_id,
+            "label": "salieri-bot",
+            "main_llm_base_url": settings.llm_base_url,
+            "main_llm_api_key": settings.llm_api_key,
+            "memory_llm_base_url": settings.llm_base_url,
+            "memory_llm_api_key": settings.llm_api_key,
+            "memory_llm_provider": "openai",
+            "embed_base_url": settings.embed_base_url,
+            "embed_api_key": settings.embed_api_key,
+            "embed_dims": settings.embed_dims,
+            "embed_provider": settings.embed_provider,
+            "session_window_size": settings.session_window_size,
+            "memory_limit": settings.memory_limit,
+        }
+        if settings.embed_model:
+            body["embed_body"] = {"model": settings.embed_model}
+        if settings.llm_model:
+            body["memory_llm_body"] = {"model": settings.llm_model}
+        if memory_prompt:
+            body["memory_prompt"] = memory_prompt
+
+        base_url: str = settings.memory_bridge_url.rstrip("/")
+        headers: dict[str, str] = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {settings.memory_bridge_admin_token}",
         }
 
         async with httpx.AsyncClient() as client:
             response: httpx.Response = await client.post(
-                f"{self._base_url}/v1/sessions",
+                f"{base_url}/v1/admin/tokens",
                 json=body,
-                headers=self._headers(),
-                timeout=60.0,
+                headers=headers,
+                timeout=30.0,
             )
 
-        if response.status_code == 409:
-            logger.debug("session already exists, continuing")
-            return
-
-        if response.status_code != 201:
-            raise BridgeAPIError(
-                f"failed to create session: {response.status_code} {response.text}"
+        if response.status_code == 201:
+            data: dict[str, Any] = response.json()
+            token: str = str(data.get("token", ""))
+            structured_info(
+                logger, "bridge token registered", token_prefix=token[:12],
             )
+            return token
 
-        structured_info(
-            logger,
-            "bridge session created",
-            agent_id=self._agent_id,
-            session_id=self._session_id,
+        raise BridgeAPIError(
+            f"failed to register token: {response.status_code} {response.text}"
         )
 
     # ── Chat ──────────────────────────────────────────────────────────
@@ -88,11 +106,14 @@ class BridgeClient(IBrain):
 
         body: dict[str, object] = {
             "messages": messages,
-            "agent_id": self._agent_id,
-            "agent_session_id": self._session_id,
-            "memory_enabled": True,
             "stream": False,
         }
+        if self._model:
+            body["model"] = self._model
+        if self._thinking:
+            body["thinking"] = {"type": "enabled"}
+            if self._reasoning_effort:
+                body["reasoning_effort"] = self._reasoning_effort
 
         try:
             async with httpx.AsyncClient() as client:
@@ -105,10 +126,6 @@ class BridgeClient(IBrain):
         except httpx.TimeoutException as e:
             raise BridgeAPIError(f"bridge request timed out: {e}") from e
 
-        if response.status_code == 404:
-            raise SessionNotFoundError(
-                f"session not found: {self._agent_id}/{self._session_id}"
-            )
         if response.status_code == 502:
             raise BridgeAPIError("MemoryBridge provider error (502)")
         if response.status_code != 200:

@@ -1,15 +1,18 @@
-"""Tests for JSONL parsing (BridgeClient._parse_jsonl) and Brain."""
+"""Tests for JSONL parsing (BridgeClient._parse_jsonl), Brain, and token registration."""
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from salieri.adapters.bridge.client import BridgeClient
+from salieri.config import Settings
 from salieri.core.action import BotAction
 from salieri.core.brain import Brain
 from salieri.core.message import DomainMessage
+from salieri.exceptions import BridgeAPIError
 
 
 class TestJsonlParsing:
@@ -156,3 +159,47 @@ class TestBrain:
         assert actions[1].type == "next_glance"
         mock_prompt_builder.build.assert_called_once()
         mock_bridge.consult.assert_called_once_with("system", "user")
+
+
+class TestRegisterToken:
+    @pytest.fixture
+    def settings(self) -> Settings:
+        return Settings(
+            memory_bridge_url="http://localhost:8000",
+            memory_bridge_admin_token="admin-token",
+            llm_base_url="https://api.test.com",
+            llm_api_key="sk-test",
+            embed_base_url="https://embed.test.com",
+            embed_api_key="sk-embed",
+            embed_dims=1024,
+            embed_provider="openai",
+            session_window_size=10,
+            memory_limit=5,
+        )
+
+    @pytest.mark.asyncio
+    async def test_register_token_success(self, settings: Settings) -> None:
+        mock_response = MagicMock(spec=httpx.Response)
+        mock_response.status_code = 201
+        mock_response.json.return_value = {"token": "service-token-32chars"}
+
+        mock_client = AsyncMock()
+        mock_client.__aenter__.return_value.post.return_value = mock_response
+
+        with patch("httpx.AsyncClient", return_value=mock_client):
+            token = await BridgeClient.register_token(settings)
+
+        assert token == "service-token-32chars"
+
+    @pytest.mark.asyncio
+    async def test_register_token_failure(self, settings: Settings) -> None:
+        mock_response = MagicMock(spec=httpx.Response)
+        mock_response.status_code = 500
+        mock_response.text = "Internal Server Error"
+
+        mock_client = AsyncMock()
+        mock_client.__aenter__.return_value.post.return_value = mock_response
+
+        with patch("httpx.AsyncClient", return_value=mock_client), \
+                pytest.raises(BridgeAPIError, match="failed to register token"):
+            await BridgeClient.register_token(settings)

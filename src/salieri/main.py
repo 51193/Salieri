@@ -10,7 +10,7 @@ The Scheduler runs a state machine: IDLE (wait for notification)
 
 Usage:
   salieri            Start the evocation gateway
-  salieri --init     Initialize the database (creates tables)
+  salieri --init     Initialize project (DB + template files + register token)
   salieri --version  Print version and exit
   salieri --help     Show this help
 """
@@ -48,12 +48,178 @@ logger: logging.Logger = logging.getLogger("salieri")
 _CHANNEL_ID: str = "861839927"
 
 
-async def _init_db() -> None:
+async def _init() -> None:
     settings = Settings()
     logger.info("cwd: %s", Path.cwd())
+
+    await _init_db(settings)
+    _init_template_files(settings)
+    _print_init_summary()
+
+    logger.info("waiting for user to review files and press Enter...")
+    try:
+        input("填写完成后按 Enter 继续，Ctrl+C 退出: ")
+    except (EOFError, KeyboardInterrupt):
+        print("\n已取消。填写好文件后再次运行 salieri --init 继续。")
+        return
+
+    settings = Settings()
+
+    if settings.memory_bridge_token:
+        logger.info("token already set, skipping registration")
+        return
+
+    if not settings.memory_bridge_admin_token:
+        logger.warning(
+            "MEMORY_BRIDGE_ADMIN_TOKEN 未设置，跳过注册。"
+            "请在 .env 中填入后再次运行 salieri --init"
+        )
+        return
+
+    memory_prompt: str | None = None
+    memory_file = Path(settings.memory_prompt_file)
+    if memory_file.is_file():
+        memory_prompt = memory_file.read_text(encoding="utf-8").strip()
+        logger.info("加载记忆指令: %s (%d chars)", memory_file, len(memory_prompt))
+
+    try:
+        token = await BridgeClient.register_token(
+            settings, memory_prompt=memory_prompt,
+        )
+    except Exception as e:
+        logger.error("token registration failed: %s", e)
+        raise
+
+    _update_env_token(token)
+    logger.info("token saved to .env")
+
+
+async def _init_db(settings: Settings) -> None:
     store = MessageStore(settings.db_path)
     await store.initialize()
     logger.info("database initialized: %s", settings.db_path)
+
+
+def _init_template_files(settings: Settings) -> None:
+    _ensure_env_file()
+    _ensure_prompt("prompts/personality.md", "prompts/personality.example.md")
+    _ensure_prompt("prompts/instruction.md", "prompts/instruction.example.md")
+    _ensure_memory_prompt(settings.memory_prompt_file)
+
+
+def _ensure_env_file() -> None:
+    env_path = Path(".env")
+    if env_path.is_file():
+        logger.info(".env already exists, skipping")
+        return
+    content = """\
+# ── Satori ──
+SATORI_BASE_URL=http://localhost:5600
+SATORI_TOKEN=
+SATORI_PLATFORM=qq
+SATORI_BOT_USER_ID=
+
+# ── MemoryBridge ──
+MEMORY_BRIDGE_URL=http://localhost:8000
+MEMORY_BRIDGE_ADMIN_TOKEN=
+MEMORY_BRIDGE_TOKEN=
+
+# ── LLM ──
+LLM_BASE_URL=
+LLM_API_KEY=
+LLM_MODEL=
+
+# ── DeepSeek thinking mode ──
+LLM_THINKING=false
+LLM_REASONING_EFFORT=
+
+# ── Embedding ──
+EMBED_BASE_URL=
+EMBED_API_KEY=
+EMBED_DIMS=1024
+EMBED_PROVIDER=openai
+EMBED_MODEL=
+
+# ── Memory/Session ──
+SESSION_WINDOW_SIZE=10
+MEMORY_LIMIT=5
+
+# ── Alarm (seconds, idle/wake interval when bot is done) ──
+ALARM_MIN_INTERVAL=1800
+ALARM_MAX_INTERVAL=10800
+
+# ── Next glance tiers (seconds) ──
+NEXT_GLANCE_FAST_MIN=5
+NEXT_GLANCE_FAST_MAX=10
+NEXT_GLANCE_MIDDLE_MIN=30
+NEXT_GLANCE_MIDDLE_MAX=60
+NEXT_GLANCE_LONG_MIN=60
+NEXT_GLANCE_LONG_MAX=120
+
+# ── Context ──
+CONTEXT_WINDOW_SIZE=10
+MAX_STORED_MESSAGES=500
+
+# ── Prompts ──
+PERSONALITY_FILE=prompts/personality.md
+INSTRUCTION_FILE=prompts/instruction.md
+MEMORY_PROMPT_FILE=prompts/memory.md
+
+# ── Database ──
+DB_PATH=data/salieri.db
+"""
+    env_path.write_text(content, encoding="utf-8")
+    logger.info(".env created from template")
+
+
+def _ensure_prompt(target: str, source: str) -> None:
+    target_path = Path(target)
+    if target_path.is_file():
+        logger.info("%s already exists, skipping", target)
+        return
+    source_path = Path(source)
+    if source_path.is_file():
+        target_path.write_text(source_path.read_text(encoding="utf-8"))
+        logger.info("%s created from %s", target, source)
+    else:
+        logger.warning("%s not found, cannot create %s", source, target)
+
+
+def _ensure_memory_prompt(memory_file: str) -> None:
+    memory_path = Path(memory_file)
+    if memory_path.is_file():
+        logger.info("%s already exists, skipping", memory_path)
+        return
+    content = """\
+你是记忆提取助手。从以下群聊对话中提取值得长期记住的信息：
+
+提取规则：
+1. 用户明确表达的偏好、习惯、个人信息
+2. 对话中达成的共识或重要结论
+3. 用户之间的关系信息（如"A是B的同事"）
+4. 群聊中反复出现的梗、特定用语、内部笑话
+5. 忽略闲聊、问候等无长期价值的内容
+6. 每条记忆用简洁的一句话表达
+"""
+    memory_path.parent.mkdir(parents=True, exist_ok=True)
+    memory_path.write_text(content, encoding="utf-8")
+    logger.info("%s created with default memory instruction", memory_path)
+
+
+def _print_init_summary() -> None:
+    print()
+    print("请检查并填写以下文件中的配置项：")
+    print()
+    print("  .env")
+    print("    - SATORI_TOKEN, SATORI_BOT_USER_ID")
+    print("    - MEMORY_BRIDGE_ADMIN_TOKEN")
+    print("    - LLM_BASE_URL, LLM_API_KEY, LLM_MODEL")
+    print("    - EMBED_BASE_URL, EMBED_API_KEY, EMBED_MODEL")
+    print()
+    print("  prompts/personality.md      Bot 性格描述")
+    print("  prompts/instruction.md      Bot 行为指令")
+    print("  prompts/memory.md           记忆提取指令")
+    print()
 
 
 def _build_glance_tiers(settings: Settings) -> dict[str, tuple[float, float]]:
@@ -107,7 +273,9 @@ async def run() -> None:
 
     bridge: BridgeClient = BridgeClient(settings)
     prompt_builder: PromptBuilder = PromptBuilder(
-        settings.personality_file, settings.instruction_file
+        settings.personality_file,
+        settings.instruction_file,
+        bot_user_id=settings.satori_bot_user_id,
     )
     brain: Brain = Brain(
         bridge=bridge,
@@ -143,9 +311,6 @@ async def run() -> None:
     )
 
     # ── Startup ──
-    logger.info("initializing MemoryBridge session...")
-    await bridge.create_session()
-
     logger.info("warming up...")
     cursor.load()
     cursor_ts = cursor.get()
@@ -194,12 +359,36 @@ async def run() -> None:
     logger.info("salieri stopped")
 
 
+def _update_env_token(token: str) -> None:
+    """Write MEMORY_BRIDGE_TOKEN to the .env file."""
+    import os
+
+    env_path = Path(".env")
+    if not env_path.is_file():
+        raise SystemExit(1)
+
+    lines: list[str] = env_path.read_text().splitlines(keepends=True)
+    updated: bool = False
+    for i, line in enumerate(lines):
+        if line.startswith("MEMORY_BRIDGE_TOKEN="):
+            lines[i] = f"MEMORY_BRIDGE_TOKEN={token}\n"
+            updated = True
+            break
+
+    if not updated:
+        lines.append(f"MEMORY_BRIDGE_TOKEN={token}\n")
+
+    tmp_path = env_path.with_suffix(".env.tmp")
+    tmp_path.write_text("".join(lines))
+    os.replace(tmp_path, env_path)
+
+
 def _print_help() -> None:
     print(f"Salieri v{__version__} — Autonomous evocation gateway for QQ group chat bot")
     print()
     print("Usage:")
     print("  salieri            Start the evocation gateway")
-    print("  salieri --init     Initialize the database (creates tables)")
+    print("  salieri --init     Initialize project (DB + template files + register token)")
     print("  salieri --version  Print version and exit")
     print("  salieri --help     Show this help")
     print()
@@ -216,7 +405,7 @@ def main() -> None:
         arg = sys.argv[1]
         if arg == "--init":
             configure_logging()
-            asyncio.run(_init_db())
+            asyncio.run(_init())
             return
         if arg == "--version" or arg == "-V":
             print(f"salieri {__version__}")

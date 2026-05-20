@@ -11,7 +11,6 @@ __all__ = [
     "SalieriError",
     "SatoriAPIError",
     "SatoriAuthError",
-    "SessionNotFoundError",
 ]
 
 
@@ -33,10 +32,6 @@ class SatoriAuthError(SatoriAPIError):
 
 class BridgeAPIError(SalieriError):
     """Error from MemoryBridge HTTP API."""
-
-
-class SessionNotFoundError(BridgeAPIError):
-    """MemoryBridge session not found (404)."""
 
 
 class BridgeProviderError(BridgeAPIError):

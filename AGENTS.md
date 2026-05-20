@@ -206,7 +206,7 @@ Python 侧：使用 `__all__` 显式控制导出，模块内部符号用 `_` 前
 ### 7.1 命名即文档
 
 - 类型名称应表达职责（`Brain`，不是 `BrainHelper`）。
-- 方法名称应表达动作（`create_session`，不是 `do_create`）。
+- 方法名称应表达动作（`register_token`，不是 `do_create`）。
 - 禁止泛化命名：`helper`、`util`、`common`、`global`、`misc`。
 - 禁止以 `impl` 作为主要语义来源。
 - Python 命名：类名 PascalCase，函数/变量 snake_case，常量 UPPER_SNAKE_CASE。
@@ -338,7 +338,7 @@ Salieri 测试结构：`tests/` 下的文件对应 `src/salieri/` 下的模块�
 
 来自 MemoryBridge 的一致性约定：
 
-- `agent_id` 缺失 → 422（不设默认值，不回退）
+- MemoryBridge 服务 token 缺失 → 401（不设默认值，不回退）
 - 必需配置文件缺失 → 显式失败，不创建空默认值
 - MemoryBridge 调用失败 → 显式失败（不降级为无记忆调用）
 - 任何异常不应被静默吞掉，必须显式抛出或日志记录
@@ -385,7 +385,7 @@ Python 单进程 (asyncio)
 
 ## S7. 错误显式化
 
-- 自定义异常类，命名清晰（如 `SessionNotFoundError`、`SatoriAPIError`）
+- 自定义异常类，命名清晰（如 `BridgeProviderError`、`SatoriAPIError`）
 - 禁止使用裸 `Exception` 或 `except: pass`
 - 每个异常携带明确的错误消息
 
@@ -403,12 +403,13 @@ Python 单进程 (asyncio)
 - 两个文件缺一 → 启动失败
 - 热更新：每次唤起时重新读取，支持在线修改
 
-## S10. Session 管理
+## S10. Token 管理
 
-- 与 MemoryBridge 共用单一 `agent_id` + `agent_session_id`（配置项）
-- MemoryBridge session 内置 SQLite 持久化，重启不丢失
-- 启动时调用 `POST /v1/sessions` 创建 session（幂等：409 已存在则静默继续）
-- 检测到 session 404 时直接失败，不做本地重建
+- MemoryBridge 通过 Bearer token 认证，session 由 token 自动关联
+- 启动前需通过 `salieri --init` 注册 service token（调用 `POST /v1/admin/tokens`）
+- Token 写入 `.env` 的 `MEMORY_BRIDGE_TOKEN`
+- Token 配置含 LLM/Embedding 模型信息，由 MemoryBridge 内部持久化
+- 无 session 创建步骤，首次 chat 自动建立
 
 ## S11. LLM 结构化输出
 
